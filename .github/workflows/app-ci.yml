@@ -142,6 +142,10 @@ jobs:
         run: node --test ../runtimes/master-discovery/ql509-service-identity-baseline.test.mjs
       - name: QL-509 Linux CLI status must be inert
         run: node ../runtimes/master-discovery/ql509-original-host-cli.mjs --status
+      - name: QL-510 supervised install plan and rollback fail-closed Node safety contract
+        run: node --test ../runtimes/master-discovery/ql510-worker-install-rollback-plan.test.mjs
+      - name: QL-510 Linux can only read status no install or send
+        run: node ../runtimes/master-discovery/ql510-original-host-plan-cli.mjs --status
 
   original-owner-keys-windows:
     name: QL-340 Windows encrypted owner key safety
@@ -298,6 +302,10 @@ jobs:
         run: node --test runtimes/master-discovery/ql509-service-identity-baseline.test.mjs
       - name: QL-509 Windows CI status cannot inspect original-host service
         run: node runtimes/master-discovery/ql509-original-host-cli.mjs --status
+      - name: QL-510 Windows worker preservation rollback contract and nonoriginal no-start gates
+        run: node --test runtimes/master-discovery/ql510-worker-install-rollback-plan.test.mjs
+      - name: QL-510 Windows CI must remain read-only with no installer
+        run: node runtimes/master-discovery/ql510-original-host-plan-cli.mjs --status
       - name: QL-505 Windows nonoriginal host cannot activate field worker
         run: node runtimes/master-discovery/ql505-original-host-cli.mjs --status
       - name: QL-485 offline source compatibility CLI remains non-networking on Windows CI
