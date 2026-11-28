@@ -138,6 +138,10 @@ jobs:
         run: node --test ../runtimes/master-discovery/ql508-pilot-authority-review.test.mjs
       - name: QL-508 Linux status-only CLI remains offline
         run: node ../runtimes/master-discovery/ql508-original-host-cli.mjs --status
+      - name: QL-509 offline original-host service identity, start policy and repository-origin safety
+        run: node --test ../runtimes/master-discovery/ql509-service-identity-baseline.test.mjs
+      - name: QL-509 Linux CLI status must be inert
+        run: node ../runtimes/master-discovery/ql509-original-host-cli.mjs --status
 
   original-owner-keys-windows:
     name: QL-340 Windows encrypted owner key safety
@@ -290,6 +294,10 @@ jobs:
         run: node --test runtimes/master-discovery/ql508-pilot-authority-review.test.mjs
       - name: QL-508 Windows CI cannot inspect original device or authorize pilot
         run: node runtimes/master-discovery/ql508-original-host-cli.mjs --status
+      - name: QL-509 Windows candidate service and Git identity fail-closed tests
+        run: node --test runtimes/master-discovery/ql509-service-identity-baseline.test.mjs
+      - name: QL-509 Windows CI status cannot inspect original-host service
+        run: node runtimes/master-discovery/ql509-original-host-cli.mjs --status
       - name: QL-505 Windows nonoriginal host cannot activate field worker
         run: node runtimes/master-discovery/ql505-original-host-cli.mjs --status
       - name: QL-485 offline source compatibility CLI remains non-networking on Windows CI
