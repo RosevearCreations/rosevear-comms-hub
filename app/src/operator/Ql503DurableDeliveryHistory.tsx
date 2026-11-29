@@ -4,6 +4,7 @@ import {getOwnerAuthClient} from '../supabase/ql367OwnerClient';
 import type {OrganizationId} from './ql191Organizations';
 import {ql503ReadOwnTenantHistory,ql503DescribeMessage,
  type Ql503ReadResult} from './ql503DeliveryRead';
+import {ql518BuildVersionTimeline} from './ql518VersionTimeline';
 import './ql503-delivery-history.css';
 
 /** QL-503: genuinely authenticated, RLS-scoped read of durable metadata.
@@ -71,9 +72,14 @@ export function Ql503DurableDeliveryHistory({organizationId}:{
      <ol aria-label="Authenticated message version and provider receipt history">
       {data.messages.map(m=>{
        const description=ql503DescribeMessage(m,data.messages,data.events);
+       const timeline=ql518BuildVersionTimeline(m,data.messages,data.events);
        return <li key={[m.thread_digest,m.message_key,m.message_version].join(':')}>
         <strong>{m.message_key} · v{m.message_version}</strong>
         <span>{description.label}</span>
+        <small aria-label="QL-518 versioned communication stages" data-ql518-timeline={timeline.state}>
+         {timeline.state==='READY'?timeline.entries.map(e=>e.label).join(' · '):
+          'Unverified historical event sequence — staff review required'}
+        </small>
         <small>Source: {m.source_app} · Version: {m.message_version} ·
           {' '}Recorded: {m.recorded_at}</small>
         <p>Source packet: <code>{m.source_packet_digest.slice(0,16)}…</code>
