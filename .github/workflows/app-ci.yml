@@ -146,6 +146,10 @@ jobs:
         run: node --test ../runtimes/master-discovery/ql510-worker-install-rollback-plan.test.mjs
       - name: QL-510 Linux can only read status no install or send
         run: node ../runtimes/master-discovery/ql510-original-host-plan-cli.mjs --status
+      - name: QL-511 independent signed device witness custody and expiry replay denials
+        run: node --test ../runtimes/master-discovery/ql511-independent-device-witness-custody.test.mjs
+      - name: QL-511 Linux offline challenge status never signs or activates service
+        run: node ../runtimes/master-discovery/ql511-original-host-challenge-cli.mjs --status
 
   original-owner-keys-windows:
     name: QL-340 Windows encrypted owner key safety
@@ -306,6 +310,10 @@ jobs:
         run: node --test runtimes/master-discovery/ql510-worker-install-rollback-plan.test.mjs
       - name: QL-510 Windows CI must remain read-only with no installer
         run: node runtimes/master-discovery/ql510-original-host-plan-cli.mjs --status
+      - name: QL-511 Windows original-host witness custody and fake physical attestation regression
+        run: node --test runtimes/master-discovery/ql511-independent-device-witness-custody.test.mjs
+      - name: QL-511 Windows CI offline challenge status never inspects original machine
+        run: node runtimes/master-discovery/ql511-original-host-challenge-cli.mjs --status
       - name: QL-505 Windows nonoriginal host cannot activate field worker
         run: node runtimes/master-discovery/ql505-original-host-cli.mjs --status
       - name: QL-485 offline source compatibility CLI remains non-networking on Windows CI
