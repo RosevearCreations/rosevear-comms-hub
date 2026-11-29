@@ -1,4 +1,4 @@
-import {useEffect,useMemo,useState} from 'react';
+import {useEffect,useMemo,useState,lazy,Suspense} from 'react';
 import {getSupabaseClient} from '../supabase/client';
 import {getOwnerAuthClient} from '../supabase/ql367OwnerClient';
 import type {OrganizationId} from './ql191Organizations';
@@ -6,6 +6,7 @@ import {ql503ReadOwnTenantHistory,ql503DescribeMessage,
  type Ql503ReadResult} from './ql503DeliveryRead';
 import {ql518BuildVersionTimeline} from './ql518VersionTimeline';
 import './ql503-delivery-history.css';
+const Ql519OldInstructionReviewSection=lazy(()=>import('./Ql519OldInstructionReviewSection'));
 
 /** QL-503: genuinely authenticated, RLS-scoped read of durable metadata.
  * No provider connection, send, write, or owner approval is created by UI.
@@ -60,6 +61,9 @@ export function Ql503DurableDeliveryHistory({organizationId}:{
      <strong>{data.state.replaceAll('_',' ')}.</strong> {data.reason}
      {' '}No synthetic receipt is substituted for a real one.
    </p>}
+   {data?.state==='READY'&&<Suspense fallback={<p role="status">Loading tenant staff review projection…</p>}>
+     <Ql519OldInstructionReviewSection data={data}/>
+    </Suspense>}
    {data?.state==='READY'&&<>
     <p className="ql503-status" role="status">
      <strong>Scoped database read verified.</strong> Authorized tenant:
