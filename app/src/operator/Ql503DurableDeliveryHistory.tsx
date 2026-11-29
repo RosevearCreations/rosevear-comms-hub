@@ -5,6 +5,7 @@ import type {OrganizationId} from './ql191Organizations';
 import {ql503ReadOwnTenantHistory,ql503DescribeMessage,
  type Ql503ReadResult} from './ql503DeliveryRead';
 import {ql518BuildVersionTimeline} from './ql518VersionTimeline';
+import {ql519BuildOldInstructionReviewQueue} from './ql519OldInstructionResolution';
 import './ql503-delivery-history.css';
 
 /** QL-503: genuinely authenticated, RLS-scoped read of durable metadata.
@@ -60,6 +61,30 @@ export function Ql503DurableDeliveryHistory({organizationId}:{
      <strong>{data.state.replaceAll('_',' ')}.</strong> {data.reason}
      {' '}No synthetic receipt is substituted for a real one.
    </p>}
+   {data?.state==='READY'&&<section aria-label="QL-519 unresolved outdated instruction reply review"
+     data-ql519-review="staff-only-read-only">
+     {(()=>{
+      const queue=ql519BuildOldInstructionReviewQueue(data);
+      return queue.state==='HOLD'?<p role="status" className="ql503-needs-review">
+       Historical reply review unavailable: {queue.reason}. No automated correction.
+      </p>:queue.unresolvedCount===0?<p role="status">
+       No verified old-version reply metadata in this authenticated tenant view.
+       This does not establish that no real customer replies exist.
+      </p>:<>
+       <h6>Old instructions · {queue.unresolvedCount} unresolved staff review {queue.unresolvedCount===1?'case':'cases'}</h6>
+       <p>Signed inbound metadata is a claim, not proof of actual guest contact.
+        These cases are not written into a durable staff work queue. No automatic reply.</p>
+       <ol aria-label="Unresolved replies requiring current-instruction staff review">
+        {queue.cases.map(c=><li key={c.caseId} data-ql519-case="UNRESOLVED_HUMAN_REVIEW_REQUIRED">
+          <strong>{c.messageKey} · old v{c.replyToVersion} / latest v{c.currentVersion}</strong>
+          <p>{c.staffAction}</p>
+          <small>Evidence digest: <code>{c.replyEvidenceDigest.slice(0,16)}…</code>
+           {' '}· Recorded: {c.occurredAt}</small>
+         </li>)}
+       </ol>
+      </>;
+     })()}
+    </section>}
    {data?.state==='READY'&&<>
     <p className="ql503-status" role="status">
      <strong>Scoped database read verified.</strong> Authorized tenant:
