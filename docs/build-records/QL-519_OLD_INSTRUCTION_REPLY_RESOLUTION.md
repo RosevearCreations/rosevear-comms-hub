@@ -8,6 +8,10 @@ The existing authenticated, RLS-protected QL-503 Comms delivery-history page now
 
 Staff must review the old response against current instructions in the **owning application** and separately verify guest consent and recipient before any separately authorized follow-up. No provider connection or automatic corrective message is created, and no customer contact or human read is claimed. A missing original RLS grant or absent real inbound evidence displays HOLD/empty rather than manufacturing a reply.
 
+## Bundle-budget repair
+
+The read-only QL-519 review component is **code-split using React.lazy/Suspense**. Its model and UI load only when the existing authenticated QL-503 history is READY. This preserves the existing QL-329 **3,500,000 byte JavaScript asset limit**. We do not raise limits or suppress the legacy QL-336A fail-closed release gate. The initial candidate exceeded the limit by 4,188 bytes; the corrected candidates must pass the unchanged asset budget before merge.
+
 ## Safety and acceptance
 
 - Uses only `ql503ReadOwnTenantHistory` with server-side RLS and original authenticated `operator` or `auditor` access. A public brand/organization selector cannot create a grant.
