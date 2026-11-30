@@ -67,7 +67,7 @@ describe('QL-370 original-owner redacted progress',()=>{
 
   it('provides useful recovery without equating attestation with original signing',()=>{
     expect(ownerProgressGuidance(snapshot,true).heading).toMatch(/Waiting/);
-    expect(ownerProgressGuidance(snapshot,false).heading).toMatch(/original intent/);
+    expect(ownerProgressGuidance(snapshot,false).heading).toMatch(/Approve using verified MFA/);
     expect(ownerProgressGuidance({...snapshot,ownAttestation:{
       state:'EXPIRED',expiresAt:'2026-11-08T13:00:00Z'}},true).heading).toMatch(/Renew/);
     const both={...snapshot,peerAttestation:{

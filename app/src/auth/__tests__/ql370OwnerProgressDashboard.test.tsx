@@ -53,7 +53,7 @@ describe('QL-370 protected dashboard interaction',()=>{
     expect(host.textContent).toContain('0 / 2 active');
     expect(host.textContent).toContain('Jack');
     expect(host.textContent).toContain('All six application shells remain DISCONNECTED / HOLD');
-    expect(host.textContent).toContain('Not observable until the final signed packet');
+    expect(host.textContent).toContain('Not recorded');
     expect(host.textContent).toContain('No matching attestation');
     expect(host.textContent).not.toContain('ab'.repeat(32)); // No private digest in dashboard.
     const details=host.querySelector('details');
