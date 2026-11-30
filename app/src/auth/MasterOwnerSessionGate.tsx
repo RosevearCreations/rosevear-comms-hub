@@ -2,7 +2,7 @@ import { type FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef
 import { getOwnerAuthClient, getOwnerPortalConfig } from '../supabase/ql367OwnerClient';
 import { verifyOriginalOwner, type OwnerIdentityGateway, type OwnerVerification } from './ql367OwnerIdentity';
 import { inspectOwnerMfa, isValidTotpCode, safeTotpQrSource, type OwnerMfaGateway, type OwnerMfaState } from './ql368OwnerMfa';
-import {activateDualOwnerFromFiles,attestOwnerMfa,QL369_SHA256,type OwnerCeremonyGateway} from './ql369OwnerEnrollment';
+import {activateDualOwnerFromFiles,attestOwnerMfa,approveOwnerAal2,QL369_SHA256,type OwnerCeremonyGateway} from './ql369OwnerEnrollment';
 import {OwnerProgressDashboard} from './OwnerProgressDashboard';
 import {clearAllOwnerHelpPositions} from './ql372OwnerResume';
 // Owner workspaces are fetched only after independent server identity and AAL2.
@@ -245,6 +245,23 @@ export function MasterOwnerSessionGate() {
     setMessage(note);
   }
 
+  async function approveIndependentAal2Owners(){
+    if(!client||busy||!identity||mfa?.kind!=='VERIFIED'||state!=='PENDING')return;
+    if(!window.confirm('Approve activation of Ree and Jack owner memberships using two distinct current AAL2 sessions? This does not enable application connections or customer operations.'))return;
+    setBusy(true);
+    const result=await approveOwnerAal2(client as unknown as OwnerCeremonyGateway);
+    setBusy(false);
+    setProgressRefresh(x=>x+1);
+    if(result.ok&&result.activated){
+      setMessage('Server verified both independent MFA owner approvals and activated the two memberships. Application connections still require separate verification.');
+      await verify();
+    }else if(result.ok){
+      setMessage('Your independent MFA approval was recorded. The other registered owner must also approve from their own current AAL2 session within 30 minutes.');
+    }else{
+      setMessage('The server did not confirm an owner approval. No membership or application permission was changed.');
+    }
+  }
+
   async function attestMfaForIntent(event:FormEvent<HTMLFormElement>){
     event.preventDefault();
     if(!client||busy||!identity||mfa?.kind!=='VERIFIED'||state!=='PENDING')return;
@@ -382,11 +399,11 @@ export function MasterOwnerSessionGate() {
           <ol className="ql368-steps">
             <li>Individual Supabase identity: <strong>verified</strong>.</li>
             <li>Current session MFA: <strong>{mfa?.kind === 'VERIFIED' ? 'verified' : 'required'}</strong>.</li>
-            <li>Ree’s original-device signature: <strong>independent approval required</strong>.</li>
-            <li>Jack’s original-device signature: <strong>independent approval required</strong>.</li>
+            <li>Ree’s original-device signature: <strong>legacy option; independent AAL2 owner approval is now available</strong>.</li>
+            <li>Jack’s original-device signature: <strong>legacy option; independent AAL2 owner approval is now available</strong>.</li>
             <li>Signed owner membership: <strong>{state === 'ENROLLED' ? 'owner record verified; application HOLD remains' : 'pending / inactive'}</strong>.</li>
           </ol>
-          <p className="ql368-help">MFA never signs for the other owner, activates membership or releases a source connection. Only the original-device, dual-signature approval process can satisfy those steps.</p>
+          <p className="ql368-help">MFA verification alone never activates a membership. Each owner must independently approve from their own AAL2 session. Neither method grants access to a source application or tenant.</p>
         </section>}
 
         {config.ready && authenticatedOwner && identity && !recoveryReturn && (
@@ -411,7 +428,19 @@ export function MasterOwnerSessionGate() {
           />
         )}
 
+        {config.ready && authenticatedOwner && !recoveryReturn && state==='PENDING' && mfa?.kind==='VERIFIED' && (
+          <section className="ql368-security" aria-label="Independent MFA owner enrollment">
+            <h2>Approve owner membership — no signing files</h2>
+            <p>Ree and Jack already have their own verified MFA accounts. Each owner approves once using their current login. The server checks both distinct sessions and records a separate MFA-based receipt. No private signing key or PowerShell ceremony is needed for this method.</p>
+            <button type="button" disabled={busy} onClick={()=>{void approveIndependentAal2Owners();}}>
+              {busy?'Verifying owner approval…':'Approve my owner membership with MFA'}
+            </button>
+            <p>Only two original-owner memberships may become active. All six source connections remain separately restricted until authentic peer credentials and read-only tests succeed.</p>
+          </section>
+        )}
+
         {config.ready && authenticatedOwner && !recoveryReturn && state==='PENDING' && (
+          <details className="ql368-security" aria-label="Legacy signed owner enrollment"><summary>Legacy signed-file method (optional)</summary>
           <section className="ql368-security" aria-label="QL-369 verified owner enrollment ceremony">
             <h2>Verified owner enrollment ceremony</h2>
             <p>Ree first creates the offline 24-hour enrollment intent on Ree’s original computer and shares its SHA-256 with Jack. Each owner signs in on their own computer, completes MFA, and submits the <strong>same</strong> intent hash here. This is not approval of any source connection.</p>
@@ -442,6 +471,7 @@ export function MasterOwnerSessionGate() {
             </form>}
             <p className="ql368-help">The server must recheck both genuine AAL2 sessions, both independently signed original keys, the exact Auth UUIDs, and the unused intent. Replayed, expired or incomplete evidence is denied. Every application connection stays DISCONNECTED / HOLD.</p>
           </section>
+          </details>
         )}
 
         {config.ready && message && state !== 'CHECKING' &&
@@ -450,7 +480,7 @@ export function MasterOwnerSessionGate() {
         {config.ready && state !== 'SIGNED_OUT' && state !== 'CHECKING' &&
           <button className="ql367-signout" type="button" onClick={() => { void signOut(); }}>Sign out</button>}
 
-        <footer>Identity, MFA and independently signed enrollment are separate security gates. Every application remains DISCONNECTED / HOLD until explicitly approved.</footer>
+        <footer>Identity, independent AAL2 owner approval and per-source service authentication are separate gates. No application connection is implied by membership activation.</footer>
       </section>
     </main>
   );
