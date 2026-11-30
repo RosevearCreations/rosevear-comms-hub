@@ -98,7 +98,9 @@ BEGIN
       AND p.master_role='owner' AND NOT p.active
       AND m.signed_enrollment_receipt_sha256 IS NULL
       AND m.mfa_enrollment_receipt_sha256 IS NULL
-      AND p.enrollment_receipt_digest IS NULL;
+      AND p.enrollment_receipt_digest IS NULL
+      AND ((m.owner_role='source' AND m.user_id='69f496bc-ee9d-4bdb-8022-0d5620a11b09'::uuid)
+        OR (m.owner_role='master' AND m.user_id='f8118088-01ee-4701-9f34-1480ec33723f'::uuid));
 
   SELECT s.factor_id INTO STRICT v_factor
     FROM auth.sessions s
