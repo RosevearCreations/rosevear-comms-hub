@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "runtimes/master-discovery/ql505-original-host-cli.mjs"
 RUNTIME = ROOT / "runtimes/master-discovery/ql505-private-runtime.mjs"
 DB_GATEWAY = ROOT / "runtimes/master-discovery/ql505-private-db-gateway.mjs"
-MIGRATION = ROOT / "supabase/migrations/20261127182500_ql505_private_receipt_exceptions.sql"
+MIGRATION = ROOT / "supabase/migrations/20261127180148_ql505_private_receipt_exceptions.sql"
 UI = ROOT / "app/src/operator/ql505ExceptionRead.ts"
 
 
