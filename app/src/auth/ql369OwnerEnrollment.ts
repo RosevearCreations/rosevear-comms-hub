@@ -53,6 +53,20 @@ export async function readOwnerProgress(gateway:OwnerCeremonyGateway,
   return {ok:Boolean(progress),progress};
 }
 
+// QL-524 server-confirmed independent, current owner AAL2 consent.
+// No password, public-candidate JSON, or browser-side database write is used.
+export async function approveOwnerAal2(gateway: OwnerCeremonyGateway):Promise<Outcome>{
+  const response=await invokeOwner(gateway,{action:'approve-aal2-owner'});
+  const reply=response?.data as OwnerCeremonyReply | null;
+  if(response?.error||!reply||
+    !['QL524_ONE_OWNER_APPROVED_WAITING_FOR_PEER',
+      'QL524_DUAL_OWNER_MEMBERSHIPS_ACTIVE'].includes(reply.state)||
+    typeof reply.activated!=='boolean')return denied();
+  const activated=reply.state==='QL524_DUAL_OWNER_MEMBERSHIPS_ACTIVE';
+  if(activated!==reply.activated)return denied();
+  return {ok:true,status:reply.state,activated,expiresAt:reply.expiresAt};
+}
+
 export function attestOwnerMfa(gateway: OwnerCeremonyGateway,intentSha256:string):Promise<Outcome>{
   if(!QL369_SHA256.test(intentSha256)||intentSha256==='0'.repeat(64))return Promise.resolve(denied());
   return call(gateway,{action:'attest',intentSha256});
