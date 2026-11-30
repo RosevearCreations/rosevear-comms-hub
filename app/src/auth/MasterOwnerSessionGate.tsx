@@ -1,11 +1,13 @@
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getOwnerAuthClient, getOwnerPortalConfig } from '../supabase/ql367OwnerClient';
 import { verifyOriginalOwner, type OwnerIdentityGateway, type OwnerVerification } from './ql367OwnerIdentity';
 import { inspectOwnerMfa, isValidTotpCode, safeTotpQrSource, type OwnerMfaGateway, type OwnerMfaState } from './ql368OwnerMfa';
 import {activateDualOwnerFromFiles,attestOwnerMfa,QL369_SHA256,type OwnerCeremonyGateway} from './ql369OwnerEnrollment';
 import {OwnerProgressDashboard} from './OwnerProgressDashboard';
 import {clearAllOwnerHelpPositions} from './ql372OwnerResume';
-import {MasterOperatorEntry} from './MasterOperatorEntry';
+// Owner workspaces are fetched only after independent server identity and AAL2.
+// This also protects the fixed original 3.5 MB initial JavaScript budget.
+const MasterOperatorEntry=lazy(async()=>({default:(await import('./MasterOperatorEntry')).MasterOperatorEntry}));
 import type {OwnerProgress} from './ql370OwnerProgress';
 import './ql367MasterOwner.css';
 
@@ -332,8 +334,10 @@ export function MasterOwnerSessionGate() {
         )}
 
         {config.ready && authenticatedOwner && identity && mfa?.kind==='VERIFIED' && !recoveryReturn && (
-          <MasterOperatorEntry key={`${identity.ownerRole}-${ceremonyReset}`} ownerRole={identity.ownerRole}
-            enrolled={state==='ENROLLED'} aal2={true} progress={operatorReadback}/>
+          <Suspense fallback={<p role="status" className="ql367-notice">Loading protected owner workspace…</p>}>
+            <MasterOperatorEntry key={`${identity.ownerRole}-${ceremonyReset}`} ownerRole={identity.ownerRole}
+              enrolled={state==='ENROLLED'} aal2={true} progress={operatorReadback}/>
+          </Suspense>
         )}
 
         {config.ready && authenticatedOwner && recoveryReturn && (
