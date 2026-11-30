@@ -82,6 +82,15 @@ Deno.serve(async (request:Request)=>{
         p_user_id:user.id,p_session_id:claims.session_id,p_intent_sha256:intentSha256});
       return response(200,result.state,result,origin);
     }
+    // QL-524: each registered original owner deliberately approves using
+    // THEIR OWN current AAL2 session. The privileged RPC revalidates both
+    // independent sessions at activation; no private signer is impersonated.
+    // This is membership activation ONLY, never a peer or customer grant.
+    if(exact(body,['action'])&&body.action==='approve-aal2-owner'){
+      const result=await invokePrivateRpc(url,serviceKey,'ql524_approve_aal2_owner_activation',{
+        p_user_id:user.id,p_session_id:claims.session_id});
+      return response(200,result.state,result,origin);
+    }
     if(exact(body,['action','intentSha256'])&&body.action==='attest'){
       if(!SHA.test(body.intentSha256)||body.intentSha256==='0'.repeat(64))
         return response(400,'DENY_QL369_INTENT_SHA256_REQUIRED',{},origin);

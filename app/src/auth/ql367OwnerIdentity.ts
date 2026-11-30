@@ -53,6 +53,7 @@ type Membership = {
   owner_role: string;
   active: boolean;
   signed_enrollment_receipt_sha256: string | null;
+  mfa_enrollment_receipt_sha256?: string | null;
 };
 
 const blocked = (message: string): OwnerVerification => ({ state: 'DENIED', message, identity: null });
@@ -90,7 +91,7 @@ export async function verifyOriginalOwner(gateway: OwnerIdentityGateway): Promis
     }
 
     const membershipReply = await gateway.from('master_organization_owner_memberships')
-      .select('organization_id,user_id,owner_role,active,signed_enrollment_receipt_sha256')
+      .select('organization_id,user_id,owner_role,active,signed_enrollment_receipt_sha256,mfa_enrollment_receipt_sha256')
       .eq('organization_id', 'rosevear-creations')
       .eq('user_id', user.id)
       .maybeSingle();
@@ -109,9 +110,15 @@ export async function verifyOriginalOwner(gateway: OwnerIdentityGateway): Promis
       principalActive: principal.active === true,
       membershipActive: membership.active === true
     };
+    // A verified original-signature receipt and an independent two-owner AAL2
+    // receipt are ALTERNATIVE, mutually exclusive provenance types. An owner
+    // can never manufacture an enrolled state from just the Auth profile.
+    const signedReceipt=membership.signed_enrollment_receipt_sha256 ?? null;
+    const mfaReceipt=membership.mfa_enrollment_receipt_sha256 ?? null;
+    const receipt=signedReceipt ?? mfaReceipt;
     const enrolled = identity.principalActive && identity.membershipActive &&
-      Boolean(principal.enrollment_receipt_digest) &&
-      Boolean(membership.signed_enrollment_receipt_sha256);
+      Boolean(receipt) && !(signedReceipt && mfaReceipt) &&
+      principal.enrollment_receipt_digest === receipt;
 
     return enrolled
       ? {

@@ -108,8 +108,10 @@ export function OwnerProgressDashboard({
           <h3>Security audit visibility</h3>
           <dl>
             <div><dt>Original offline decisions</dt><dd>{snapshot.offlineApprovalState===
-              'VERIFIED_AT_ORIGINAL_ACTIVATION'?'Verified at the recorded activation':
-              'Not observable until the final signed packet is submitted'}</dd></div>
+              'VERIFIED_AT_ORIGINAL_ACTIVATION'?'Verified with original signed decision':
+              snapshot.offlineApprovalState==='VERIFIED_WITH_INDEPENDENT_AAL2_OWNER_APPROVAL'?
+              'Verified with separate owner MFA approvals':
+              'Not recorded'}</dd></div>
             <div><dt>One-time activation receipt</dt><dd>{snapshot.audit.activationRecorded?
               'Recorded '+time(snapshot.audit.activationAt):'Not recorded'}</dd></div>
             <div><dt>Verified activation audit events</dt><dd>{snapshot.audit.verifiedActivationEvents}</dd></div>
@@ -119,8 +121,11 @@ export function OwnerProgressDashboard({
           <p className="ql368-help">This is a limited original-owner activation audit, not a full log of failed sign-ins. It never reveals passwords, authenticator codes, keys, tokens, peer emails, factor IDs, signatures or receipt digests.</p>
         </div>
       </>}
-      <OwnerCeremonyGuide progress={loading||failed?null:snapshot}
+      <details>
+        <summary>Advanced legacy signed-file checklist (optional)</summary>
+        <OwnerCeremonyGuide progress={loading||failed?null:snapshot}
         mfaVerified={mfaVerified} ownerRole={ownerRole} intentSupplied={validDigest}/>
+      </details>
       <div className="ql370-recovery">
         <h3>{mfaVerified?guidance.heading:'Finish MFA before reviewing progress'}</h3>
         <p>{mfaVerified?guidance.message:
