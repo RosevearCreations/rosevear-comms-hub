@@ -1,5 +1,5 @@
 import {describe,expect,it,vi} from 'vitest';
-import {activateDualOwnerFromFiles,attestOwnerMfa,QL369_FUNCTION,type OwnerCeremonyGateway}
+import {activateDualOwnerFromFiles,attestOwnerMfa,approveOwnerAal2,QL369_FUNCTION,type OwnerCeremonyGateway}
   from '../ql369OwnerEnrollment';
 
 const sha='ab'.repeat(32);
@@ -50,4 +50,24 @@ describe('QL-369 explicit owner ceremony',()=>{
       action:'activate',signedPacket:signed,
       sourceCandidateText:'original public evidence',masterCandidateText:'original public evidence'}});
   });
+  it('QL-524 requires a genuine Edge response for a distinct authenticated owner approval',async()=>{
+    const first=gateway({state:'QL524_ONE_OWNER_APPROVED_WAITING_FOR_PEER',
+      activated:false,expiresAt:'2026-11-30T19:00:00Z'});
+    const pending=await approveOwnerAal2(first as OwnerCeremonyGateway);
+    expect(pending.ok).toBe(true);expect(pending.activated).toBe(false);
+    expect(first.functions.invoke).toHaveBeenCalledWith(QL369_FUNCTION,
+      {body:{action:'approve-aal2-owner'}});
+
+    const second=gateway({state:'QL524_DUAL_OWNER_MEMBERSHIPS_ACTIVE',activated:true});
+    const active=await approveOwnerAal2(second as OwnerCeremonyGateway);
+    expect(active.ok).toBe(true);expect(active.activated).toBe(true);
+
+    for(const reply of [
+      {state:'QL524_DUAL_OWNER_MEMBERSHIPS_ACTIVE',activated:false},
+      {state:'QL524_ONE_OWNER_APPROVED_WAITING_FOR_PEER',activated:true},
+      {state:'ENROLLED',activated:true}
+    ])expect((await approveOwnerAal2(gateway(reply))).ok).toBe(false);
+    expect((await approveOwnerAal2(gateway(null,{message:'blocked'}))).ok).toBe(false);
+  });
+
 });
