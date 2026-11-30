@@ -16,7 +16,8 @@ export type OwnerProgress = {
   peerAttestation: { state: ProgressAttestationState; expiresAt: string | null };
   offlineApprovalState:
     | 'NOT_OBSERVABLE_UNTIL_FINAL_SIGNED_SUBMISSION'
-    | 'VERIFIED_AT_ORIGINAL_ACTIVATION';
+    | 'VERIFIED_AT_ORIGINAL_ACTIVATION'
+    | 'VERIFIED_WITH_INDEPENDENT_AAL2_OWNER_APPROVAL';
   audit: {
     activationRecorded: boolean;
     activationAt: string | null;
@@ -71,7 +72,8 @@ export function parseOwnerProgress(
     !Number.isInteger(payload.activeOwnerMemberships) ||
     (payload.activeOwnerMemberships as number) < 0 || (payload.activeOwnerMemberships as number) > 2 ||
     !attestation(payload.ownAttestation) || !attestation(payload.peerAttestation) ||
-    !['NOT_OBSERVABLE_UNTIL_FINAL_SIGNED_SUBMISSION', 'VERIFIED_AT_ORIGINAL_ACTIVATION'].includes(
+    !['NOT_OBSERVABLE_UNTIL_FINAL_SIGNED_SUBMISSION', 'VERIFIED_AT_ORIGINAL_ACTIVATION',
+      'VERIFIED_WITH_INDEPENDENT_AAL2_OWNER_APPROVAL'].includes(
       String(payload.offlineApprovalState)) ||
     typeof audit.activationRecorded !== 'boolean' ||
     !dateOrNull(audit.activationAt) || !dateOrNull(audit.lastVerifiedEventAt) ||
@@ -115,8 +117,8 @@ export function ownerProgressGuidance(
       message: 'Owner membership is verified; this does not approve private TEST, child business access, or any application connection.'
     };
   if (!intentSupplied) return {
-    heading: 'Begin with the original intent',
-    message: 'Prepare and review the QL-368 intent on the original Windows computer. Enter its SHA-256 in the ceremony form, then recheck this dashboard.'
+    heading: 'Approve using verified MFA',
+    message: 'Each original owner approves from their own current MFA-verified session. The legacy signed-file method is optional.'
   };
   if (['EXPIRED', 'REVOKED_OR_STALE'].includes(progress.ownAttestation.state)) return {
     heading: 'Renew our own MFA attestation',
