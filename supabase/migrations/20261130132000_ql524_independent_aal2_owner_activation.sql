@@ -7,6 +7,11 @@ ALTER TABLE public.master_organization_owner_memberships
   ADD COLUMN mfa_enrollment_receipt_sha256 char(64)
     CHECK (mfa_enrollment_receipt_sha256 IS NULL OR
            mfa_enrollment_receipt_sha256 ~ '^[a-f0-9]{64}$');
+-- The owner portal already has a strict self-only SELECT policy. Explicitly
+-- extend its column grant so legacy and MFA receipts can be distinguished.
+GRANT SELECT (mfa_enrollment_receipt_sha256)
+  ON public.master_organization_owner_memberships TO authenticated;
+
 ALTER TABLE public.master_organization_owner_memberships
   DROP CONSTRAINT master_organization_owner_memberships_check;
 ALTER TABLE public.master_organization_owner_memberships
