@@ -1,13 +1,22 @@
 import type {OwnerProgress} from './ql370OwnerProgress';
 
 export type OwnerEntryRole='source'|'master';
-export type OwnerEntrySection='home'|'sources'|'it'|'start';
+export type OwnerEntrySection='home'|'sources'|'it'|'review'|'settings'|'start';
 export const OWNER_ENTRY_SECTIONS=[
   {id:'home',label:'My overview',description:'Personal session and safe first steps'},
   {id:'sources',label:'Six application shells',description:'Read-only identity and connection status'},
   {id:'it',label:'I.T. and security',description:'Protected six-app HOLD and enrollment readback'},
+  {id:'review',label:'Master review',description:'Master-owner-only, read-only exception and approval boundary'},
+  {id:'settings',label:'Settings readiness',description:'Nonsecret build variables, owner login, and held provider boundaries'},
   {id:'start',label:'Getting started',description:'Guided navigation and safe help'}
 ] as const;
+
+/** QL-522: these are navigational views for server-verified source/master
+ * owner roles, not permission-granting UI roles. Never surface the master-only
+ * review to a source owner; private enforcement remains server-side. */
+export function ownerEntrySectionsForRole(role:OwnerEntryRole){
+  return OWNER_ENTRY_SECTIONS.filter(section => section.id!=='review'||role==='master');
+}
 
 /** A browser can describe a *fresh protected readback*, never infer a grant
  * from login, MFA, an old preflight count or a local help position. */

@@ -31,12 +31,18 @@ const click=async(text:string)=>{
   await act(async()=>button!.dispatchEvent(new MouseEvent('click',{bubbles:true})));
 };
 describe('QL-374 accessible personal owner navigation',()=>{
-  it('shows personal entry and a four-item status-only navigation',async()=>{
+  it('shows personal entry and an owner-role scoped status-only navigation',async()=>{
     await show();
     expect(host.querySelector('#ql374-title')?.textContent).toContain('Ree');
-    expect(host.querySelectorAll('nav[aria-label="Owner operator shell sections"] button')).toHaveLength(4);
+    expect(host.querySelectorAll('nav[aria-label="Owner operator shell sections"] button')).toHaveLength(5);
     expect(host.textContent).toContain('Pending signed approval');
     expect(host.textContent).toContain('Read-only aggregate status; no per-source authority');
+    expect(host.querySelectorAll('input,textarea,select')).toHaveLength(0);
+    expect(host.querySelector('[data-ql521-state="PENDING_ENROLLMENT"]')).toBeTruthy();
+    expect(host.querySelector('nav[aria-label="Owner operator shell sections"] button')?.textContent).not.toContain('Master review');
+    await click('Settings readiness');
+    expect(host.textContent).toContain('Build settings and protected integrations');
+    expect(host.textContent).toContain('Customer operations:');
     expect(host.querySelectorAll('input,textarea,select')).toHaveLength(0);
     await click('I.T. and security');
     expect(host.querySelector('button[aria-current="page"]')?.textContent).toContain('I.T. and security');
@@ -50,6 +56,9 @@ describe('QL-374 accessible personal owner navigation',()=>{
   it('keeps Ree and Jack on separate personal views without stored role choices',async()=>{
     await show('master',snapshot('master'));
     expect(host.querySelector('#ql374-title')?.textContent).toContain('Jack');
+    expect(host.querySelectorAll('nav[aria-label="Owner operator shell sections"] button')).toHaveLength(6);
+    await click('Master review');
+    expect(host.querySelector('[data-ql522-scope="master-read-only"]')).toBeTruthy();
     await click('I.T. and security');
     expect(host.textContent).toContain('0. Customer operations');
     expect(host.querySelectorAll('input[type="file"]')).toHaveLength(0);
