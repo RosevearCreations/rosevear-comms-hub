@@ -135,6 +135,27 @@ describe('QL-367 authenticated original-owner portal', () => {
     expect(calls).toHaveLength(6);
   });
 
+  it('QL-524 recognizes only matching independent AAL2 owner receipt, never a fake signed receipt',async()=>{
+    const valid=fixture({
+      principal:{user_id:reeId,master_role:'owner',active:true,enrollment_receipt_digest:receipt},
+      member:{organization_id:'rosevear-creations',user_id:reeId,owner_role:'source',
+        active:true,signed_enrollment_receipt_sha256:null,mfa_enrollment_receipt_sha256:receipt}
+    });
+    expect((await verifyOriginalOwner(valid.gateway)).state).toBe('ENROLLED');
+    const mixed=fixture({
+      principal:{user_id:reeId,master_role:'owner',active:true,enrollment_receipt_digest:receipt},
+      member:{organization_id:'rosevear-creations',user_id:reeId,owner_role:'source',
+        active:true,signed_enrollment_receipt_sha256:receipt,mfa_enrollment_receipt_sha256:receipt}
+    });
+    expect((await verifyOriginalOwner(mixed.gateway)).state).toBe('PENDING');
+    const wrong=fixture({
+      principal:{user_id:reeId,master_role:'owner',active:true,enrollment_receipt_digest:'b'.repeat(64)},
+      member:{organization_id:'rosevear-creations',user_id:reeId,owner_role:'source',
+        active:true,signed_enrollment_receipt_sha256:null,mfa_enrollment_receipt_sha256:receipt}
+    });
+    expect((await verifyOriginalOwner(wrong.gateway)).state).toBe('PENDING');
+  });
+
   it('fails closed on either RLS query error', async () => {
     for (const errorTable of ['master_principals','master_organization_owner_memberships']) {
       const result = await verifyOriginalOwner(fixture({ errorTable }).gateway);
