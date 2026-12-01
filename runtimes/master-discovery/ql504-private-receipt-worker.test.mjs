@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {canonicalize} from './manifest.mjs';
 import {QL502_SOURCE_SCHEMA,QL502_PROVIDER_SCHEMA,QL502_REPLY_SCHEMA}
  from './ql502-provider-delivery-proof.mjs';
-import {ql504Enqueue,ql504DrainOnce,ql504ReadOfflineStatus}
+import {ql504Enqueue,ql504DrainOnce,ql504ReadOfflineStatus,ql527ReadQueueHealth}
  from './ql504-private-receipt-worker.mjs';
 const now=Date.now(), hex=c=>c.repeat(64);
 const keys=Object.fromEntries(['source','provider','newSource','newProvider','impostor']
@@ -189,3 +189,52 @@ test('QL504 current original-host reader and worker do not start network listene
  assert.match(file,/fsyncSync/);
  assert.match(file,/ql503_record_verified_delivery|persistQl503VerifiedImport/);
 });
+
+// Construct an interrupted journal transition without performing a real RPC.
+function appendInterruptedAttempt(file,id,at){
+ const raw=readFileSync(file,'utf8');
+ const prior=JSON.parse(raw.trimEnd().split('\n').at(-1));
+ const entry={seq:prior.seq+1,previous:prior.digest,kind:'ATTEMPT',id,at};
+ writeFileSync(file,raw+JSON.stringify({...entry,digest:digest(entry)})+'\n');
+}
+test('QL527 restart respects already exhausted attempt budget and never fabricates ACK',async()=>harness(async w=>{
+ const settings=config({maxAttempts:1}),q=ql504Enqueue({...w,config:settings});
+ appendInterruptedAttempt(w.journalFile,q.id,now);
+ const before=ql527ReadQueueHealth(w.journalFile,now);
+ assert.equal(before.interruptedAttemptCount,1);
+ assert.equal(before.operationalAckVerified,false);
+ let calls=0;
+ const result=await ql504DrainOnce({...w,config:settings,rpcGateway:{async rpc(){calls++;throw Error('unexpected')}}});
+ assert.equal(result.state,'QL504_DEAD_LETTER_HOLD');
+ assert.equal(result.attempts,1);
+ assert.equal(calls,0);
+ const after=ql527ReadQueueHealth(w.journalFile,now);
+ assert.equal(after.deadLetterCount,1);
+ assert.equal(after.interruptedAttemptCount,0);
+ assert.equal(after.committedMetadataCount,0);
+ assert.equal(after.operationalAckVerified,false);
+}));
+test('QL527 safe retry after simulated interrupted attempt within remaining budget',async()=>harness(async w=>{
+ const settings=config({maxAttempts:2}),q=ql504Enqueue({...w,config:settings});
+ appendInterruptedAttempt(w.journalFile,q.id,now);
+ let calls=0;
+ const result=await ql504DrainOnce({...w,config:settings,rpcGateway:{async rpc(name,args){
+   calls++;return {data:{state:'DURABLE_METADATA_REVIEW_HELD',messageKey:args.p_message_key,version:args.p_message_version,evidenceReviewed:args.p_events.length},error:null};
+ }}});
+ assert.equal(result.state,'QL504_PRIVATE_RPC_COMMITTED_NO_SEND');
+ assert.equal(result.attempts,2);assert.equal(calls,1);
+ const status=ql527ReadQueueHealth(w.journalFile,now);
+ assert.equal(status.committedMetadataCount,1);assert.equal(status.pendingCount,0);
+ assert.equal(status.operationalAckVerified,false);
+ assert.equal(status.providerConnected,false);
+ assert.equal(status.customerMessageSent,false);
+}));
+test('QL527 aggregate monitoring exposes no tenant/job identities and reports due age',()=>harness(w=>{
+ ql504Enqueue(w);
+ const status=ql527ReadQueueHealth(w.journalFile,now+500);
+ assert.equal(status.dueCount,1);assert.equal(status.oldestDueOverdueMs,500);
+ assert.equal(status.state,'QUEUE_WORK_DUE');
+ assert.ok(!JSON.stringify(status).includes(hex('a')));
+ assert.equal(Object.hasOwn(status,'jobId'),false);
+ assert.equal(ql527ReadQueueHealth(w.journalFile,NaN).state,'HOLD');
+}));
