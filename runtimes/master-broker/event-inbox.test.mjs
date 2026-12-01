@@ -89,10 +89,10 @@ test('401/403, redirect, rollback, missing consent or source grants fail closed'
   }
 });
 
-function memoryLedger({failEffect=false}={}){
-  const state={events:new Map(),nonces:new Set(),effects:new Set()};
+function memoryLedger({failEffect=false,skipEffect=false,corruptReadback=false,failCommit=false}={}){
+  const state={events:new Map(),nonces:new Set(),effects:new Map()};
   return {state,transaction:async task=>{
-    const staged={events:new Map(state.events),nonces:new Set(state.nonces),effects:new Set(state.effects)};
+    const staged={events:new Map(state.events),nonces:new Set(state.nonces),effects:new Map(state.effects)};
     const tx={query:async(sql,args)=>{
       if(sql.includes('INSERT INTO public.master_broker_event_inbox_ql337')){
         const [source,origin,shell,tenant,child,eventId,type,trace,nonce,srcReceipt,consent,hash,payload]=args;
@@ -102,17 +102,26 @@ function memoryLedger({failEffect=false}={}){
         staged.nonces.add(source+':'+nonce);
         return {rows:[{inbox_id:inboxId}]};
       }
-      if(sql.includes('SELECT envelope_sha256 FROM public.master_broker_event_inbox_ql337')){
+      if(sql.includes('SELECT inbox_id,envelope_sha256 FROM public.master_broker_event_inbox_ql337')){
         const row=staged.events.get(args[0]+':'+args[1]);
-        return {rows:row?[{envelope_sha256:row.envelope_sha256}]:[]};
+        return {rows:row?[{inbox_id:row.inboxId,envelope_sha256:row.envelope_sha256}]:[]};
       }
       if(sql.includes('INSERT INTO public.master_broker_effect_receipts_ql337')){
         if(failEffect)throw new Error('SIMULATED_TRANSACTION_FAILURE');
-        staged.effects.add(args[0]+':'+args[1]);return {rows:[]};
+        if(skipEffect)return {rows:[]};
+        const id=randomUUID();
+        staged.effects.set(args[0]+':'+args[1],{effect_receipt_id:id,effect_kind:args[1],effect_state:'HOLD',receipt_sha256:args[2]});
+        return {rows:[{effect_receipt_id:id}]};
+      }
+      if(sql.includes('SELECT effect_receipt_id,effect_kind,effect_state,receipt_sha256')){
+        const rows=[...staged.effects.entries()].filter(([k])=>k.startsWith(args[0]+':')).map(([,v])=>({...v}));
+        if(corruptReadback&&rows.length)rows[0].receipt_sha256=sha('f');
+        return {rows};
       }
       throw new Error('UNEXPECTED_QUERY');
     }};
     const value=await task(tx);
+    if(failCommit)throw new Error('SIMULATED_COMMIT_FAILURE');
     state.events=staged.events;state.nonces=staged.nonces;state.effects=staged.effects;
     return value;
   }};
@@ -121,8 +130,15 @@ function memoryLedger({failEffect=false}={}){
 test('atomic inbox reserves only one HOLD effect under duplicate and conflicted event replay',async()=>{
   const m=memoryLedger(),inbox=privateBrokerInbox(m.transaction);
   const e=sample(),p=packet(e),t=trust(e);
-  assert.equal((await inbox.receive(p,t,NOW)).decision,'RECORDED_ONE_HELD_EFFECT');
-  assert.equal((await inbox.receive(p,t,NOW)).decision,'DUPLICATE_NO_EFFECT');
+  const first=await inbox.receive(p,t,NOW);
+  assert.equal(first.decision,'RECORDED_ONE_HELD_EFFECT');
+  const retry=await inbox.receive(p,t,NOW);
+  assert.equal(retry.decision,'DUPLICATE_NO_EFFECT');
+  assert.equal(first.receiptId,retry.receiptId);
+  assert.equal(first.receiptSha256,retry.receiptSha256);
+  assert.equal(retry.effectCount,0);
+  assert.equal(first.operationalAck,false);
+  assert.equal(first.receiptScope,'PRIVATE_TEST_HELD_EFFECT_ONLY');
   assert.equal(m.state.events.size,1);assert.equal(m.state.effects.size,1);
   const conflict=packet({...e,payloadRef:'ref_case_review_002'});
   assert.equal((await inbox.receive(conflict,t,NOW)).decision,'HOLD_EVENT_ID_CONFLICT');
@@ -151,4 +167,26 @@ test('database ledger is append-only, forced RLS, unique and never grants browse
   assert.equal((sql.match(/FORCE ROW LEVEL SECURITY/g)||[]).length,2);
   assert.equal((sql.match(/REVOKE ALL ON public\.master_broker_/g)||[]).length,2);
   assert.doesNotMatch(sql,/GRANT\s+(?:SELECT|INSERT|UPDATE|DELETE)\s+ON/);
+});
+
+test('QL526 no receipt on missing insert, mismatched readback, or failed commit',async()=>{
+  for(const [options,reason] of [[{skipEffect:true},/QL526_EFFECT_INSERT_NOT_CONFIRMED/],[{corruptReadback:true},/QL526_EFFECT_READBACK_MISMATCH/],[{failCommit:true},/SIMULATED_COMMIT_FAILURE/]]){
+    const m=memoryLedger(options),e=sample();
+    await assert.rejects(()=>privateBrokerInbox(m.transaction).receive(packet(e),trust(e),NOW),reason);
+    assert.equal(m.state.events.size,0);assert.equal(m.state.effects.size,0);
+  }
+});
+test('QL526 retry never acknowledges missing or surplus stored effect evidence',async()=>{
+  const m=memoryLedger(),e=sample(),p=packet(e),t=trust(e),inbox=privateBrokerInbox(m.transaction);
+  await inbox.receive(p,t,NOW);
+  const original=[...m.state.effects.entries()][0];
+  m.state.effects.clear();
+  await assert.rejects(()=>inbox.receive(p,t,NOW),/QL526_EFFECT_READBACK_CARDINALITY/);
+  m.state.effects.set(...original);
+  m.state.effects.set(original[0]+':unexpected', {...original[1]});
+  await assert.rejects(()=>inbox.receive(p,t,NOW),/QL526_EFFECT_READBACK_CARDINALITY/);
+});
+test('QL526 denies expiry preceding issuance even within future clock tolerance',()=>{
+  const e={...sample(),issuedAt:'2026-11-05T13:00:20.000Z',expiresAt:'2026-11-05T13:00:10.000Z'};
+  assert.equal(inspectBrokerEvent(e,NOW).decision,'HOLD_EVENT_EXPIRED_OR_FUTURE');
 });
