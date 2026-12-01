@@ -47,6 +47,7 @@ export function inspectBrokerEvent(envelope,nowMs=Date.now()){
   if(!isoTime(envelope.issuedAt)||!isoTime(envelope.expiresAt)||
     !Number.isFinite(nowMs)||Date.parse(envelope.issuedAt)>nowMs+30_000||
     nowMs>=Date.parse(envelope.expiresAt)||
+    Date.parse(envelope.expiresAt)<=Date.parse(envelope.issuedAt)||
     Date.parse(envelope.expiresAt)-Date.parse(envelope.issuedAt)>BROKER_MAX_AGE_MS)
     return result('HOLD_EVENT_EXPIRED_OR_FUTURE');
   return result('SCHEMA_VALID_TEST_ONLY',{envelopeSha256:digest(canonicalBrokerEvent(envelope))});
@@ -88,13 +89,29 @@ export function verifyBrokerDelivery(packet,trust={},nowMs=Date.now()){
     effectKind:e.eventType==='case.handoff.requested'?'CASE_REVIEW_HELD':'TASK_REVIEW_HELD'});
 }
 
-/** The supplied transaction must commit inbox and one HOLD effect atomically. */
+/** Read the stored effect, not a locally computed stand-in for a receipt.
+ * Missing or inconsistent evidence must abort the atomic transaction. */
+async function readHeldEffect(tx,inboxId,effectKind,receiptSha256){
+  const stored=await tx.query(`SELECT effect_receipt_id,effect_kind,effect_state,receipt_sha256
+    FROM public.master_broker_effect_receipts_ql337 WHERE inbox_id=$1`,[inboxId]);
+  if(stored.rows.length!==1)throw new Error('QL526_EFFECT_READBACK_CARDINALITY');
+  const row=stored.rows[0];
+  if(!UUID.test(row.effect_receipt_id??'')||row.effect_kind!==effectKind||
+    row.effect_state!=='HOLD'||row.receipt_sha256!==receiptSha256)
+    throw new Error('QL526_EFFECT_READBACK_MISMATCH');
+  return {receiptId:row.effect_receipt_id,receiptSha256:row.receipt_sha256,
+    receiptScope:'PRIVATE_TEST_HELD_EFFECT_ONLY',operationalAck:false};
+}
+
+/** The supplied transaction must commit inbox and one HOLD effect atomically.
+ * Its promise must resolve only after successful COMMIT. No live delivery. */
 export function privateBrokerInbox(transaction){
   if(typeof transaction!=='function')throw new Error('PRIVATE_ATOMIC_TRANSACTION_REQUIRED');
   return {async receive(packet,trust,nowMs=Date.now()){
     const verified=verifyBrokerDelivery(packet,trust,nowMs);
     if(verified.decision!=='VERIFIED_FOR_PRIVATE_INBOX')return verified;
     const e=packet.envelope;
+    const receiptSha256=digest(verified.envelopeSha256+':'+verified.effectKind);
     return transaction(async tx=>{
       const inserted=await tx.query(`INSERT INTO public.master_broker_event_inbox_ql337
         (source_app_id,origin_app_id,shell_id,tenant_id,child_id,event_id,event_type,trace_id,
@@ -105,20 +122,27 @@ export function privateBrokerInbox(transaction){
           e.eventId,e.eventType,e.traceId,e.nonce,e.sourceReceiptSha256,e.consentSha256,
           verified.envelopeSha256,e.payloadRef]);
       if(inserted.rows.length===0){
-        const existing=await tx.query(`SELECT envelope_sha256 FROM public.master_broker_event_inbox_ql337
+        const existing=await tx.query(`SELECT inbox_id,envelope_sha256 FROM public.master_broker_event_inbox_ql337
           WHERE source_app_id=$1 AND event_id=$2`,[e.sourceApplicationId,e.eventId]);
         if(existing.rows.length===0)return result('HOLD_NONCE_REPLAY_OR_SCOPE_CONFLICT');
-        return existing.rows[0].envelope_sha256===verified.envelopeSha256?
-          result('DUPLICATE_NO_EFFECT',{effectCount:0}):
-          result('HOLD_EVENT_ID_CONFLICT',{effectCount:0});
+        if(existing.rows.length!==1)throw new Error('QL526_INBOX_READBACK_CARDINALITY');
+        if(existing.rows[0].envelope_sha256!==verified.envelopeSha256)
+          return result('HOLD_EVENT_ID_CONFLICT',{effectCount:0});
+        const receipt=await readHeldEffect(tx,existing.rows[0].inbox_id,verified.effectKind,receiptSha256);
+        return result('DUPLICATE_NO_EFFECT',{effectCount:0,...receipt});
       }
-      await tx.query(`INSERT INTO public.master_broker_effect_receipts_ql337
+      if(inserted.rows.length!==1||!UUID.test(inserted.rows[0].inbox_id??''))
+        throw new Error('QL526_INBOX_INSERT_READBACK_INVALID');
+      const effect=await tx.query(`INSERT INTO public.master_broker_effect_receipts_ql337
         (inbox_id,effect_kind,effect_state,receipt_sha256)
-        VALUES($1,$2,'HOLD',$3) ON CONFLICT DO NOTHING`,
-        [inserted.rows[0].inbox_id,verified.effectKind,
-          digest(verified.envelopeSha256+':'+verified.effectKind)]);
-      return result('RECORDED_ONE_HELD_EFFECT',{effectCount:1,
-        receiptSha256:digest(verified.envelopeSha256+':'+verified.effectKind)});
+        VALUES($1,$2,'HOLD',$3) ON CONFLICT DO NOTHING RETURNING effect_receipt_id`,
+        [inserted.rows[0].inbox_id,verified.effectKind,receiptSha256]);
+      if(effect.rows.length!==1||!UUID.test(effect.rows[0].effect_receipt_id??''))
+        throw new Error('QL526_EFFECT_INSERT_NOT_CONFIRMED');
+      const receipt=await readHeldEffect(tx,inserted.rows[0].inbox_id,verified.effectKind,receiptSha256);
+      if(receipt.receiptId!==effect.rows[0].effect_receipt_id)
+        throw new Error('QL526_EFFECT_INSERT_READBACK_ID_MISMATCH');
+      return result('RECORDED_ONE_HELD_EFFECT',{effectCount:1,...receipt});
     });
   }};
 }
