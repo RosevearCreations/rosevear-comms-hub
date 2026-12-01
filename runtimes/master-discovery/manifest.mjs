@@ -12,6 +12,9 @@ export const SOURCES=Object.freeze({
   'rosevear-ai-hub':{app:'rosevear-ai-hub',role:'local_support',boundary:'no_customer_tenant',repo:'rosevear-ai-hub'}
 });
 const KEYS=['schema','manifest_version','source_id','source_app_id','source_role','repository','source_revision','issuer','audience','tenant_boundary','legacy_integration_v1','transport','requested_scope','failure_behavior','signature','connection_state'];
+const YW_TEMPLATE_KEYS=[...KEYS,'source_revision_state','source_revision_binding'];
+const YW_BINDING_KEYS=['production','condition','if_unavailable'];
+const YW_REVISION_HOLD='HOLD_UNVERIFIED_SOURCE_REVISION';
 const nested={legacy_integration_v1:['app_id','method','allowed_paths','authorization'],transport:['origin','manifest_path','redirects'],signature:['algorithm','key_id','value','state']};
 const matchesKeys=(object,keys)=>object && typeof object==='object' && !Array.isArray(object) &&
   Object.keys(object).length===keys.length && Object.keys(object).every(key=>keys.includes(key));
@@ -27,13 +30,27 @@ export function payloadForSigning(m){const {signature,...payload}=m;return Buffe
 /** A manifest is descriptive only. An independently pinned issuer is required for VERIFIED. */
 export function inspectManifest(m,pin={}){
   const hold=(code)=>({status:code,verified:false,connected:false,authorized:false});
-  if(!matchesKeys(m,KEYS)||Object.entries(nested).some(([k,v])=>!matchesKeys(m[k],v))) return hold('DENY_SCHEMA_OR_PRIVILEGED_FIELD');
-  const s=SOURCES[m.source_id];
-  if(!s||m.source_app_id!==s.app||m.source_role!==s.role||
+  // Only the exact known YW 1.1 repository template may carry these extra fields.
+  // It is not a deployed revision, a signature, or an authority grant.
+  const ywTemplate=m?.source_id==='yw'&&m.manifest_version==='1.1.0'&&matchesKeys(m,YW_TEMPLATE_KEYS);
+  if(!(ywTemplate||matchesKeys(m,KEYS))||Object.entries(nested).some(([k,v])=>!matchesKeys(m[k],v))) return hold('DENY_SCHEMA_OR_PRIVILEGED_FIELD');
+  const unsigned=m.signature.state==='AWAITING_INDEPENDENT_SOURCE_SIGNER'&&
+    m.signature.key_id===null&&m.signature.value===null;
+  if(ywTemplate&&(!unsigned||m.source_revision!==null||m.source_revision_state!==YW_REVISION_HOLD||
+    !matchesKeys(m.source_revision_binding,YW_BINDING_KEYS)||
+    m.source_revision_binding.production!=='build_time_vercel_git_commit_sha'||
+    m.source_revision_binding.condition!=='VERCEL_ENV=production AND VERCEL_GIT_COMMIT_REF=main'||
+    m.source_revision_binding.if_unavailable!==YW_REVISION_HOLD)) return hold('DENY_SOURCE_REVISION');
+  const s=Object.hasOwn(SOURCES,m.source_id)?SOURCES[m.source_id]:null;
+  // Role aliases are limited to these unsigned public discovery formats.
+  // Signed manifests still require the existing exact canonical role and pin checks.
+  const unsignedPlatformRole=unsigned&&m.source_role==='platform_shell'&&
+    (ywTemplate||(m.source_id==='icamp'&&m.manifest_version==='1.0.0'));
+  if(!s||m.source_app_id!==s.app||(!unsignedPlatformRole&&m.source_role!==s.role)||
     m.repository!==`RosevearCreations/${s.repo}`||m.issuer!==s.app||
     m.tenant_boundary!==s.boundary||m.audience!=='rosevear-master') return hold('DENY_SOURCE_IDENTITY');
   if(m.schema!=='rosevear.integration.discovery.v1'||!/^1\.[0-9]+\.[0-9]+$/.test(m.manifest_version)) return hold('DENY_MAJOR_VERSION');
-  if(!/^ql333-discovery-v1$|^[a-f0-9]{40}$/.test(m.source_revision)) return hold('DENY_SOURCE_REVISION');
+  if(!ywTemplate&&(typeof m.source_revision!=='string'||!/^ql333-discovery-v1$|^[a-f0-9]{40}$/.test(m.source_revision))) return hold('DENY_SOURCE_REVISION');
   if(m.legacy_integration_v1.app_id!==s.app||m.legacy_integration_v1.method!=='GET'||
     !same(m.legacy_integration_v1.allowed_paths,LEGACY_PATHS)||
     m.legacy_integration_v1.authorization!=='source_owned_required') return hold('DENY_LEGACY_COMPATIBILITY');
@@ -42,8 +59,7 @@ export function inspectManifest(m,pin={}){
   if(m.transport.origin!==null||m.transport.manifest_path!==MANIFEST_PATH||m.transport.redirects!=='DENY')
     return hold('DENY_UNPINNED_ORIGIN');
   if(m.signature.algorithm!=='Ed25519') return hold('DENY_SIGNATURE_ALGORITHM');
-  if(m.signature.state==='AWAITING_INDEPENDENT_SOURCE_SIGNER' &&
-    m.signature.key_id===null && m.signature.value===null) return hold('DISCOVERED_UNSIGNED_HELD');
+  if(unsigned) return ywTemplate?{...hold('DISCOVERED_UNSIGNED_HELD'),sourceRevisionState:YW_REVISION_HOLD}:hold('DISCOVERED_UNSIGNED_HELD');
   if(m.signature.state!=='SIGNED'||typeof m.signature.key_id!=='string'||
     typeof m.signature.value!=='string'||!/^[-_A-Za-z0-9]{15,120}$/.test(m.signature.key_id))
     return hold('DENY_SIGNATURE_ENVELOPE');
@@ -62,7 +78,7 @@ export function inspectManifest(m,pin={}){
 
 /** Only GitHub's immutable public object URL may be used before trusted source origin enrollment. */
 export function sourceManifestUrl(sourceId,commitSha){
-  const source=SOURCES[sourceId];
+  const source=Object.hasOwn(SOURCES,sourceId)?SOURCES[sourceId]:null;
   if(!source||!(/^[a-f0-9]{40}$/.test(commitSha))) throw new Error('DENY_UNPINNED_SOURCE_OR_REVISION');
   const root=sourceId==='yw'?'public/':sourceId==='icamp'?'public/':sourceId==='rosiedazzlers'?'':
     sourceId==='devilndove'?'':sourceId==='ai-data-platform'?'apps/web/public/':'apps/web/public/';
