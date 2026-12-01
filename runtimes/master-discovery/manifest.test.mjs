@@ -59,3 +59,115 @@ test('schema drift proposes, incompatible identity denies, replay cannot escalat
   assert.equal(compareManifest(fixture,{...fixture,manifest_version:'2.0.0'}).status,'INCOMPATIBLE_REVIEW_REQUIRED_HELD');
   assert.equal(inspectManifest({...fixture,connection_state:'CONNECTED'}).verified,false);
 });
+
+// Exact public manifests from the 2026-12-01 failed production discovery audit.
+const ql525Sources={
+  "yw": {
+    "schema": "rosevear.integration.discovery.v1",
+    "manifest_version": "1.1.0",
+    "source_id": "yw",
+    "source_app_id": "yard-workers",
+    "source_role": "platform_shell",
+    "repository": "RosevearCreations/yw",
+    "source_revision": null,
+    "source_revision_state": "HOLD_UNVERIFIED_SOURCE_REVISION",
+    "source_revision_binding": {
+      "production": "build_time_vercel_git_commit_sha",
+      "condition": "VERCEL_ENV=production AND VERCEL_GIT_COMMIT_REF=main",
+      "if_unavailable": "HOLD_UNVERIFIED_SOURCE_REVISION"
+    },
+    "issuer": "yard-workers",
+    "audience": "rosevear-master",
+    "tenant_boundary": "platform_shell",
+    "legacy_integration_v1": {
+      "app_id": "yard-workers",
+      "method": "GET",
+      "allowed_paths": [
+        "/api/integration/v1/health",
+        "/api/integration/v1/capabilities"
+      ],
+      "authorization": "source_owned_required"
+    },
+    "transport": {
+      "origin": null,
+      "manifest_path": "/.well-known/rosevear-integration-manifest.json",
+      "redirects": "DENY"
+    },
+    "requested_scope": "public_nonsecret_discovery_only",
+    "failure_behavior": "HOLD_AND_QUARANTINE",
+    "signature": {
+      "algorithm": "Ed25519",
+      "key_id": null,
+      "value": null,
+      "state": "AWAITING_INDEPENDENT_SOURCE_SIGNER"
+    },
+    "connection_state": "DISCONNECTED / HOLD"
+  },
+  "icamp": {
+    "schema": "rosevear.integration.discovery.v1",
+    "manifest_version": "1.0.0",
+    "source_id": "icamp",
+    "source_app_id": "icamp",
+    "source_role": "platform_shell",
+    "repository": "RosevearCreations/iCamp",
+    "source_revision": "1f29c23f5fba7c2326e09873ebff42223622044b",
+    "issuer": "icamp",
+    "audience": "rosevear-master",
+    "tenant_boundary": "platform_shell",
+    "legacy_integration_v1": {
+      "app_id": "icamp",
+      "method": "GET",
+      "allowed_paths": [
+        "/api/integration/v1/health",
+        "/api/integration/v1/capabilities"
+      ],
+      "authorization": "source_owned_required"
+    },
+    "transport": {
+      "origin": null,
+      "manifest_path": "/.well-known/rosevear-integration-manifest.json",
+      "redirects": "DENY"
+    },
+    "requested_scope": "public_nonsecret_discovery_only",
+    "failure_behavior": "HOLD_AND_QUARANTINE",
+    "signature": {
+      "algorithm": "Ed25519",
+      "key_id": null,
+      "value": null,
+      "state": "AWAITING_INDEPENDENT_SOURCE_SIGNER"
+    },
+    "connection_state": "DISCONNECTED / HOLD"
+  }
+};
+test('QL-525 accepts the exact two public source formats only as unsigned HOLD',async()=>{
+  for(const [id,m] of Object.entries(ql525Sources)){
+    const result=inspectManifest(m);
+    assert.deepEqual([result.status,result.verified,result.connected,result.authorized],['DISCOVERED_UNSIGNED_HELD',false,false,false]);
+    const sha='a'.repeat(40),url=sourceManifestUrl(id,sha);
+    const liveShape=await discoverSource(id,sha,async()=>({status:200,url,arrayBuffer:async()=>Buffer.from(JSON.stringify(m))}));
+    assert.equal(liveShape.status,'DISCOVERED_UNSIGNED_HELD');
+    assert.equal(liveShape.connected,false);
+  }
+  assert.equal(inspectManifest(ql525Sources.yw).sourceRevisionState,'HOLD_UNVERIFIED_SOURCE_REVISION');
+});
+test('QL-525 refuses forged revision, foreign aliases, extra keys and privilege escalation',()=>{
+  for(const [id,change] of [
+    ['yw',m=>{m.source_revision='a'.repeat(40)}],
+    ['yw',m=>{m.source_revision_binding.condition='always'}],
+    ['yw',m=>{m.source_revision_binding.secret='x'}],
+    ['yw',m=>{m.source_revision_state='VERIFIED'}],
+    ['yw',m=>{m.manifest_version='1.2.0'}],
+    ['yw',m=>{m.signature.state='SIGNED';m.signature.key_id='untrusted-key-id-123';m.signature.value='abc'}],
+    ['yw',m=>{m.transport.origin='https://evil.invalid'}],
+    ['yw',m=>{m.connection_state='CONNECTED'}],
+    ['icamp',m=>{m.source_role='support_broker'}],
+    ['icamp',m=>{m.repository='RosevearCreations/yw'}],
+    ['icamp',m=>{m.signature.state='SIGNED';m.signature.key_id='untrusted-key-id-123';m.signature.value='abc'}],
+    ['icamp',m=>{m.source_revision=null}],
+    ['icamp',m=>{m.requested_scope='customer_read'}],
+    ['icamp',m=>{m.source_id='constructor'}]
+  ]){
+    const m=structuredClone(ql525Sources[id]);change(m);assert.match(inspectManifest(m).status,/^DENY_/);
+  }
+  assert.throws(()=>sourceManifestUrl('constructor','a'.repeat(40)));
+});
