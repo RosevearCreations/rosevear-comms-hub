@@ -168,6 +168,28 @@ export function ql504ReadOfflineStatus(file){
     customerMessageSent:false,operationalFieldCertified:false};
  }catch{return deny('QL504_PRIVATE_JOURNAL_INTEGRITY_HOLD')}
 }
+/** Aggregate queue monitoring only. No packet, tenant, key or job identifier
+ * is exported. An interrupted attempt is ambiguous, not an ACK. */
+export function ql527ReadQueueHealth(file,now=Date.now()){
+ if(typeof file!=='string'||!file||!Number.isSafeInteger(now)||now<=0)
+  return deny('QL527_VALID_JOURNAL_AND_CLOCK_REQUIRED');
+ try{
+  const events=read(resolve(file)),jobs=[...recordsById(events).values()];
+  const pending=jobs.filter(j=>!['COMMITTED','DEAD_LETTER'].includes(j.status));
+  const due=pending.filter(j=>j.dueAt<=now);
+  const interrupted=pending.filter(j=>j.status==='ATTEMPT').length;
+  const deadLetters=jobs.filter(j=>j.status==='DEAD_LETTER').length;
+  const journalCapacityHeld=events.length>=119;
+  return {state:interrupted||deadLetters||journalCapacityHeld?'QUEUE_REVIEW_HOLD':
+    due.length?'QUEUE_WORK_DUE':'QUEUE_IDLE_OR_WAITING',
+    observedAtMs:now,pendingCount:pending.length,dueCount:due.length,
+    interruptedAttemptCount:interrupted,deadLetterCount:deadLetters,
+    committedMetadataCount:jobs.filter(j=>j.status==='COMMITTED').length,
+    oldestDueOverdueMs:due.length?now-Math.min(...due.map(j=>j.dueAt)):null,
+    journalCapacityHeld,operationalAckVerified:false,
+    providerConnected:false,receiverStarted:false,customerMessageSent:false};
+ }catch{return deny('QL527_PRIVATE_JOURNAL_INTEGRITY_HOLD')}
+}
 export function ql504Enqueue({journalFile,request,config,now=Date.now()}={}){
  if(typeof journalFile!=='string'||!journalFile||!validConfig(config,now))
   return deny('QL504_OWNER_APPROVED_ACTIVE_PIN_REGISTRY_REQUIRED');
@@ -215,6 +237,17 @@ export async function ql504DrainOnce({journalFile,config,rpcGateway,
   const events=read(file),jobs=recordsById(events);
   const job=[...jobs.values()].find(j=>!['COMMITTED','DEAD_LETTER'].includes(j.status)&&j.dueAt<=now);
   if(!job)return {state:'QL504_NO_DUE_PRIVATE_WORK',sends:0,committed:false};
+  // Reserve space for both the durable ATTEMPT and its outcome. Never
+  // execute a private RPC when its result cannot fit the bounded journal.
+  if(events.length>=119)return deny('QL527_JOURNAL_OUTCOME_CAPACITY_HOLD');
+  // A persisted ATTEMPT counts even if the process crashed before outcome.
+  // Do not exceed the configured budget or assume an ambiguous prior write.
+  if(job.attempts>=config.maxAttempts){
+   append(file,events,{kind:'DEAD_LETTER',id:job.id,at:now,
+    reason:'BOUNDED_SERVER_RPC_FAILURE'});
+   return {state:'QL504_DEAD_LETTER_HOLD',id:job.id,attempts:job.attempts,
+    reason:'BOUNDED_SERVER_RPC_FAILURE',committed:false,sends:0};
+  }
   const reviewed=approvedRequest(job.request,config,now);
   const verified=reviewed.state==='VERIFIED'&&
     taskId(identity(reviewed.verdict.args))===job.id&&
