@@ -91,8 +91,13 @@ export function ql519BuildOldInstructionReviewQueue(input:{
     e.evidence_kind==='INBOUND_REPLY')){
     if(event.signed_by!=='ORIGINAL_SOURCE'||
      event.provider_receipt_id!==null||
-     event.reply_current_version!==latest)
+     !Number.isSafeInteger(event.reply_current_version)||
+     !ms.some(v=>v.message_version===event.reply_current_version))
      return held('ORIGINAL_OLD_REPLY_SOURCE_SIGNATURE_OR_LATEST_VERSION_UNVERIFIED');
+    // A reply records the current version at its original occurrence, not
+    // at today's readback. Never reinterpret a previously current-version
+    // reply as an outdated reply simply because another version was issued.
+    if((event.reply_current_version??0)<=m.message_version)continue;
     found.push({
      caseId:event.event_id,sourceApp:m.source_app,
      tenantDigest:m.tenant_digest,threadDigest:m.thread_digest,
