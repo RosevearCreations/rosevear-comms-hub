@@ -98,3 +98,29 @@ describe('QL519 original source RLS outdated-instruction reply review',()=>{
   expect(r.unresolvedCount).toBe(2);
  });
 });
+
+
+describe('QL528 Camp Rosevear historical gate instruction review continuity',()=>{
+ const third:Ql503DeliveryMessage={...latest,message_version:3,
+  content_digest:h('1'),source_packet_digest:h('2'),
+  issued_at:'2026-11-29T12:20:00Z',recorded_at:'2026-11-29T12:20:01Z'};
+ it('preserves an unresolved reply to v1 that recorded v2 current when v3 is later published',()=>{
+  const r=ql519BuildOldInstructionReviewQueue({...input,messages:[source,latest,third]});
+  expect(r.state).toBe('READY');expect(r.unresolvedCount).toBe(1);
+  expect(r.cases[0].replyToVersion).toBe(1);expect(r.cases[0].currentVersion).toBe(3);
+  expect(r.cases[0].caseId).toBe('event_reply_ql519');
+  expect(r.canSend).toBe(false);expect(r.customerAcknowledged).toBe(false);
+ });
+ it('does not retroactively treat a once-current reply as an outdated reply',()=>{
+  const old={...ev('event_reply_once_current','INBOUND_REPLY',1),reply_current_version:1,
+   occurred_at:'2026-11-29T12:05:00Z'};
+  const r=ql519BuildOldInstructionReviewQueue({...input,messages:[source,latest,third],events:[old]});
+  expect(r.state).toBe('READY');expect(r.unresolvedCount).toBe(0);
+  expect(r.canSend).toBe(false);
+ });
+ it('holds when the claimed historical current version is absent from the scoped readback',()=>{
+  const r=ql519BuildOldInstructionReviewQueue({...input,messages:[source,third]});
+  expect(r.state).toBe('HOLD');expect(r.cases).toEqual([]);
+  expect(r.actualGuestReplyIndependentlyVerified).toBe(false);
+ });
+});
