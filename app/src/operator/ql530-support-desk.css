@@ -1,0 +1,15 @@
+.ql530-desk{display:grid;gap:.6rem;min-width:0;border:1px solid currentColor;border-radius:.6rem;padding:.8rem;overflow-wrap:anywhere}
+.ql530-desk p,.ql530-desk h5,.ql530-desk h6{margin:.3rem 0}
+.ql530-desk h6{font-size:1rem}
+.ql530-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.7rem;min-width:0}
+.ql530-layout>div{min-width:0}
+.ql530-controls{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+.ql530-records{display:grid;gap:.5rem;align-content:start}
+.ql530-desk button,.ql530-desk select{font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:.35rem;min-height:44px;max-width:100%;padding:.5rem;white-space:normal}
+.ql530-records button{display:grid;text-align:left;gap:.2rem;overflow-wrap:anywhere}
+.ql530-records button[aria-pressed=true]{border-width:3px}
+.ql530-desk button:focus-visible,.ql530-desk select:focus-visible{outline:3px solid currentColor;outline-offset:2px}
+.ql530-layout select{display:block;width:100%;margin:.4rem 0}
+@media(max-width:720px){.ql530-layout{grid-template-columns:minmax(0,1fr)}.ql530-controls{align-items:stretch;flex-direction:column}}
+@media(forced-colors:active){.ql530-records button[aria-pressed=true]{outline:2px solid Highlight}}
+@media(prefers-reduced-motion:reduce){.ql530-desk *{animation:none!important;transition:none!important}}
