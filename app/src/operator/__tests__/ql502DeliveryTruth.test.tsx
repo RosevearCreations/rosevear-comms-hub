@@ -89,3 +89,26 @@ describe('QL-502 Source of Truth iCamp gate change / outdated reply',()=>{
   expect(host.querySelector('[aria-label="Synthetic versioned message evidence"]')).not.toBeNull();
  });
 });
+
+describe('QL532 Site 12 sequential no-send rehearsal',()=>{
+ it('keeps separate firewood cancellation and maintenance case in the scoped preview',async()=>{
+  const select=host.querySelector<HTMLSelectElement>('#ql502-scenario')!;
+  await act(async()=>{select.value='cancelled_delivery';select.dispatchEvent(new Event('change',{bubbles:true}))});
+  expect(host.querySelector('.ql502-panel')?.textContent).toContain('Site 12 firewood delivery cancelled');
+  expect(host.querySelector('.ql502-panel')?.textContent).toContain('separate site repair remains');
+  expect(host.querySelector<HTMLButtonElement>('.ql502-panel button')?.disabled).toBe(true);
+ });
+ it('rechecks the owning state after outage instead of permitting an obsolete v1 or unknown policy',()=>{
+  const base={organizationId:'icamp' as const,tenantId:'camp_rosevear',expectedTenantId:'camp_rosevear',
+   requestedVersion:1,currentVersion:1,consent:'service_allowed' as const,purpose:'service' as const,
+   cancelled:false,slotFilled:false,disputedLine:false,providerHealthy:true,authorizedOperator:true,expiresAtMs:2000,nowMs:1000};
+  expect(ql502CheckRetrySnapshot({...base,providerHealthy:false}).state).toBe('HOLD');
+  expect(ql502CheckRetrySnapshot({...base,currentVersion:2}).reason).toBe('SUPERSEDED_OR_INVALID_VERSION');
+  const latest={...base,requestedVersion:2,currentVersion:2};
+  expect(ql502CheckRetrySnapshot({...latest,cancelled:true}).state).toBe('HOLD');
+  expect(ql502CheckRetrySnapshot({...latest,consent:'opted_out'}).state).toBe('HOLD');
+  expect(ql502CheckRetrySnapshot({...latest,purpose:'marketing'}).state).toBe('HOLD');
+  expect(ql502CheckRetrySnapshot({...latest,cancelled:undefined} as unknown as typeof base).state).toBe('HOLD');
+  expect(ql502CheckRetrySnapshot(latest)).toMatchObject({state:'PRECHECK_ONLY',canSend:false});
+ });
+});
