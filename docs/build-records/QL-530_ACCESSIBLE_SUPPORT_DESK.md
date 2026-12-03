@@ -1,0 +1,3 @@
+# QL-530 — Accessible cross-device customer support desk
+
+Authenticated metadata support panel in existing QL503 history, not the synthetic inbox. Labeled native controls, responsive single-column layout, 44px targets, focus and forced-color support. Scoped triage and temporary structured internal drafts for operator only; auditors read only. Source switch remounts scoped history, auth change invalidates outstanding reads and clears previous records/drafts. No browser persistence, server write, provider send, grants or operational ACK. Synthetic DOM regression tests in existing QL504 gate. Signed-in two-tenant tablet/mobile/desktop field acceptance remains outstanding. Queue #1096; P1 #1041 and AIDP #1119 remain open.
