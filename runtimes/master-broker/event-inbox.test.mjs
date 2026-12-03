@@ -190,3 +190,46 @@ test('QL526 denies expiry preceding issuance even within future clock tolerance'
   const e={...sample(),issuedAt:'2026-11-05T13:00:20.000Z',expiresAt:'2026-11-05T13:00:10.000Z'};
   assert.equal(inspectBrokerEvent(e,NOW).decision,'HOLD_EVENT_EXPIRED_OR_FUTURE');
 });
+
+import {ql535SignCommittedAck,ql535RecordReceiverAck,QL535_READ_COMMITTED_SQL} from './ql535-durable-ack.mjs';
+import {canonicalize} from '../master-discovery/manifest.mjs';
+const receiver535=generateKeyPairSync('ed25519');
+const receiverPublicKeyPem535=receiver535.publicKey.export({format:'pem',type:'spki'});
+const receiverPin535=createHash('sha256').update(receiver535.publicKey.export({format:'der',type:'spki'})).digest('hex');
+async function ack535(){
+ const e=sample(),p=packet(e),t=trust(e),ledger=memoryLedger();
+ const inboxResult=await privateBrokerInbox(ledger.transaction).receive(p,t,NOW);
+ const args={packet:p,trust:t,inboxResult,now:NOW,receiverPublicKeyPem:receiverPublicKeyPem535,receiverPin:receiverPin535,
+ receiverSigner:{async sign(bytes){return sign(null,bytes,receiver535.privateKey).toString('base64url')}},
+ async readCommitted(sql,params){
+  assert.equal(sql,QL535_READ_COMMITTED_SQL);assert.deepEqual(params,[e.sourceApplicationId,e.eventId]);
+  const i=ledger.state.events.get(params.join(':')),r=[...ledger.state.effects.values()][0];
+  return {rows:i&&r?[{source_app_id:e.sourceApplicationId,origin_app_id:i.origin,shell_id:i.shell,tenant_id:i.tenant,child_id:i.child,event_id:e.eventId,trace_id:i.trace,envelope_sha256:i.envelope_sha256,delivery_state:'HOLD',...r}]:[]};
+ }};
+ return args;
+}
+test('QL535 exact committed TEST receipt signs and source stores it once',async()=>{
+ const args=await ack535(),r=await ql535SignCommittedAck(args);
+ assert.equal(r.state,'SIGNED_COMMITTED_TEST_RECEIPT');assert.equal(r.operationalAck,false);
+ const stored=new Map(),sourceStore={async recordOnce({eventKey,ackDigest}){
+  if(stored.has(eventKey))return {state:stored.get(eventKey)===ackDigest?'DUPLICATE':'CONFLICT'};
+  stored.set(eventKey,ackDigest);return {state:'RECORDED'};
+ },async readCommitted(id){return {ackDigest:stored.get(id)}}};
+ const input={...args,ack:r.ack,sourceStore};
+ assert.equal((await ql535RecordReceiverAck(input)).state,'SIGNED_TEST_ACK_RECORDED');
+ assert.equal((await ql535RecordReceiverAck(input)).state,'SIGNED_TEST_ACK_ALREADY_RECORDED');
+ assert.equal(stored.size,1);
+ assert.equal((await ql535RecordReceiverAck({...input,now:NOW+300000})).state,'HOLD');
+ const payload={...r.ack.payload,scopeSha256:sha('f')};
+ const forged={payload,signature:sign(null,Buffer.from(canonicalize(payload)),receiver535.privateKey).toString('base64url')};
+ assert.equal((await ql535RecordReceiverAck({...input,ack:forged})).state,'HOLD');
+ assert.equal((await ql535RecordReceiverAck({...input,sourceStore:{...sourceStore,async readCommitted(){return null}}})).state,'HOLD');
+});
+test('QL535 no ACK before separate committed read or for wrong scope or receiver pin',async()=>{
+ const args=await ack535();let signs=0;
+ const receiverSigner={async sign(){signs++;throw Error('unexpected')}};
+ for(const readCommitted of [async()=>({rows:[]}),async()=>({rows:[{}]}),async()=>{throw Error('down')}])
+  assert.equal((await ql535SignCommittedAck({...args,receiverSigner,readCommitted})).state,'HOLD');
+ assert.equal((await ql535SignCommittedAck({...args,receiverSigner,receiverPin:args.trust.pinnedPublicKeySha256})).state,'HOLD');
+ assert.equal(signs,0);
+});
