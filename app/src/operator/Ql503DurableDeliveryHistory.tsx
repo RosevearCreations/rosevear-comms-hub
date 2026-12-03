@@ -7,6 +7,7 @@ import {ql503ReadOwnTenantHistory,ql503DescribeMessage,
 import {ql518BuildVersionTimeline} from './ql518VersionTimeline';
 import './ql503-delivery-history.css';
 const Ql519OldInstructionReviewSection=lazy(()=>import('./Ql519OldInstructionReviewSection'));
+const Ql530SupportDesk=lazy(()=>import('./Ql530SupportDesk'));
 
 /** QL-503: genuinely authenticated, RLS-scoped read of durable metadata.
  * No provider connection, send, write, or owner approval is created by UI.
@@ -15,6 +16,9 @@ const Ql519OldInstructionReviewSection=lazy(()=>import('./Ql519OldInstructionRev
 export function Ql503DurableDeliveryHistory({organizationId}:{
  organizationId:OrganizationId
 }){
+ return <ScopedHistory key={organizationId} organizationId={organizationId}/>;
+}
+function ScopedHistory({organizationId}:{organizationId:OrganizationId}){
  const client=useMemo(()=>getSupabaseClient()??getOwnerAuthClient(),[]);
  const [view,setView]=useState<Ql503ReadResult|null>(null);
  useEffect(()=>{
@@ -36,6 +40,8 @@ export function Ql503DurableDeliveryHistory({organizationId}:{
   const onVisible=()=>{if(document.visibilityState==='visible')refresh()};
   document.addEventListener('visibilitychange',onVisible);
   const subscription=client.auth?.onAuthStateChange?.(()=>{
+   requestId++;
+   if(active)setView(null);
    queueMicrotask(()=>{if(active)refresh()});
   });
   return ()=>{
@@ -64,6 +70,9 @@ export function Ql503DurableDeliveryHistory({organizationId}:{
    {data?.state==='READY'&&<Suspense fallback={<p role="status">Loading tenant staff review projection…</p>}>
      <Ql519OldInstructionReviewSection data={data}/>
     </Suspense>}
+   {data?.state==='READY'&&<Suspense fallback={<p role="status">Loading authenticated support desk…</p>}>
+     <Ql530SupportDesk key={[data.sourceApp,data.tenantDigest,data.accessRole].join(':')} data={data}/>
+   </Suspense>}
    {data?.state==='READY'&&<>
     <p className="ql503-status" role="status">
      <strong>Scoped database read verified.</strong> Authorized tenant:
