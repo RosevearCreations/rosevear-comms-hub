@@ -134,7 +134,7 @@ export function reviewQl502VersionedDelivery({
 export function reviewQl502RetryPolicy({
  brand,tenantDigest,approvedBrand,approvedTenantDigest,
  authorizedOperator,consent,requestedVersion,currentVersion,
- cancelled=false,slotFilled=false,disputedLine=false,providerHealthy=false,
+ cancelled,slotFilled,disputedLine,providerHealthy=false,
  expiresAtMs,now=Date.now()
 }={}){
  const reason=
@@ -143,12 +143,13 @@ export function reviewQl502RetryPolicy({
    authorizedOperator!==true?'SCOPE_OR_OPERATOR_DENIED':
   !Number.isSafeInteger(requestedVersion)||requestedVersion<1||
    requestedVersion!==currentVersion?'STALE_VERSION':
-  !ms(expiresAtMs)||expiresAtMs<=now?'EXPIRED':
+  !ms(now)||!ms(expiresAtMs)||expiresAtMs<=now?'EXPIRED':
   consent!=='SERVICE_ALLOWED'?'OPT_OUT_OR_CONSENT_UNKNOWN':
+  [cancelled,slotFilled,disputedLine].some(v=>v!==true&&v!==false)?'CURRENT_BUSINESS_STATE_UNKNOWN':
   cancelled?'CANCELLED':
   slotFilled?'OFFER_FILLED':
   disputedLine?'DISPUTED_CHARGE':
-  !providerHealthy?'PROVIDER_OUTAGE':null;
+  providerHealthy!==true?'PROVIDER_OUTAGE':null;
  if(reason)return {state:'HOLD',reason,canSend:false,customerWrites:false};
  return {state:'PRECHECK_ONLY',reason:'REQUERY_LIVE_OWNER_PERMISSION_AND_PROVIDER_BEFORE_SEND',
   canSend:false,customerWrites:false};

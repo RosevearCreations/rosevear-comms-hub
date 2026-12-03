@@ -119,7 +119,7 @@ test('QL502 current state checks never authorize a send; cancel, optout, filled 
   tenantDigest:digest('a'),approvedTenantDigest:digest('a'),
   authorizedOperator:true,consent:'SERVICE_ALLOWED',
   requestedVersion:2,currentVersion:2,expiresAtMs:now+40000,
-  providerHealthy:true,now};
+  providerHealthy:true,cancelled:false,slotFilled:false,disputedLine:false,now};
  assert.equal(reviewQl502RetryPolicy(good).state,'PRECHECK_ONLY');
  assert.equal(reviewQl502RetryPolicy(good).canSend,false);
  for(const change of [
@@ -133,4 +133,22 @@ test('QL502 current state checks never authorize a send; cancel, optout, filled 
   assert.equal(result.state,'HOLD',JSON.stringify(change));
   assert.equal(result.canSend,false);
  }
+});
+
+test('QL532 Site 12 sequential retry preflight, never a live send',()=>{
+ const base={brand:'icamp',approvedBrand:'icamp',tenantDigest:digest('a'),approvedTenantDigest:digest('a'),
+  authorizedOperator:true,consent:'SERVICE_ALLOWED',requestedVersion:1,currentVersion:1,
+  cancelled:false,slotFilled:false,disputedLine:false,providerHealthy:true,expiresAtMs:now+40000,now};
+ const cases=[
+  [{providerHealthy:false},'PROVIDER_OUTAGE'],
+  [{currentVersion:2},'STALE_VERSION'],
+  [{currentVersion:2,requestedVersion:2,cancelled:true},'CANCELLED'],
+  [{currentVersion:2,requestedVersion:2,consent:'OPTED_OUT'},'OPT_OUT_OR_CONSENT_UNKNOWN'],
+  [{currentVersion:2,requestedVersion:2,cancelled:undefined},'CURRENT_BUSINESS_STATE_UNKNOWN'],
+  [{currentVersion:2,requestedVersion:2,providerHealthy:'true'},'PROVIDER_OUTAGE'],
+  [{now:NaN},'EXPIRED'],
+  [{tenantDigest:digest('f')},'SCOPE_OR_OPERATOR_DENIED']
+ ];
+ for(const [delta,reason] of cases){const r=reviewQl502RetryPolicy({...base,...delta});assert.equal(r.reason,reason);assert.equal(r.canSend,false);}
+ assert.deepEqual(reviewQl502RetryPolicy({...base,requestedVersion:2,currentVersion:2}),{state:'PRECHECK_ONLY',reason:'REQUERY_LIVE_OWNER_PERMISSION_AND_PROVIDER_BEFORE_SEND',canSend:false,customerWrites:false});
 });
