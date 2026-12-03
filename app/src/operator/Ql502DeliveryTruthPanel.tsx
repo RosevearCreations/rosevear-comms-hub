@@ -7,7 +7,8 @@ const examples:ReadonlyArray<{value:Ql502Scenario;label:string}>=Object.freeze([
  {value:'version_changed',label:'Gate changed · v2 supersedes v1'},
  {value:'outdated_reply',label:'Guest replies to old gate instructions'},
  {value:'opted_out',label:'Guest opted out · retry blocked'},
- {value:'provider_outage',label:'Provider outage · delivery unverified'}
+ {value:'provider_outage',label:'Provider outage · delivery unverified'},
+ {value:'cancelled_delivery',label:'Site 12 firewood cancelled · repair remains open'}
 ]);
 /** Explicitly in-memory preview. Does not accept real private records. */
 export function Ql502DeliveryTruthPanel({organizationId}:{

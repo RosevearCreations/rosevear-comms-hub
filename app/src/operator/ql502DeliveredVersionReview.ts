@@ -6,7 +6,7 @@
 import type { OrganizationId } from './ql191Organizations';
 
 export type Ql502Scenario = 'saved_only' | 'version_changed' |
-  'outdated_reply' | 'opted_out' | 'provider_outage';
+  'outdated_reply' | 'opted_out' | 'provider_outage' | 'cancelled_delivery';
 export type Ql502StepState = 'SAVED_NOT_SENT' | 'PROVIDER_ACCEPTED_NOT_DELIVERED' |
   'DELIVERY_CLAIM_SYNTHETIC' | 'SUPERSEDED' | 'REPLY_NEEDS_REVIEW' |
   'SEND_HELD' | 'UNVERIFIED';
@@ -70,6 +70,9 @@ export function ql502ReviewScenario(
   }else if(scenario==='opted_out'){
     steps=[initial,step('opt-out',1,'Consent or preference veto',
       'SEND_HELD','A retry must recheck the current preference. The synthetic message is withheld.')];
+  }else if(scenario==='cancelled_delivery'){
+    steps=[initial,step('delivery-cancelled',1,'Site 12 firewood delivery cancelled',
+      'SEND_HELD','Cancel the pending delivery notice only. The separate site repair remains in the owning campground workflow. No folio or inventory change is made here.')];
   }else if(scenario==='provider_outage'){
     steps=[initial,step('provider-outage',1,'Provider cannot confirm delivery',
       'UNVERIFIED','Do not label the message delivered; preserve the queued request and check permission before any retry.')];
@@ -102,20 +105,22 @@ export type Ql502RetryContext={
  */
 export function ql502CheckRetrySnapshot(input:Ql502RetryContext){
   const deny=(reason:string)=>({state:'HOLD' as const,reason,canSend:false as const});
-  if(input.tenantId!==input.expectedTenantId||
-    !/^[a-zA-Z0-9_-]{4,96}$/.test(input.tenantId)||!input.authorizedOperator)
+  if(!input||!['icamp','yw','devilndove','rosiedazzlers'].includes(input.organizationId)||
+    input.tenantId!==input.expectedTenantId||
+    !/^[a-zA-Z0-9_-]{4,96}$/.test(input.tenantId)||input.authorizedOperator!==true)
     return deny('TENANT_OR_OPERATOR_NOT_AUTHORIZED');
   if(!Number.isSafeInteger(input.requestedVersion)||input.requestedVersion<1||
     input.requestedVersion!==input.currentVersion)
     return deny('SUPERSEDED_OR_INVALID_VERSION');
-  if(!Number.isSafeInteger(input.nowMs)||!Number.isSafeInteger(input.expiresAtMs)||
+  if(!Number.isSafeInteger(input.nowMs)||!Number.isSafeInteger(input.expiresAtMs)||input.nowMs<=0||
     input.nowMs>=input.expiresAtMs)return deny('OFFER_OR_MESSAGE_EXPIRED');
+  if([input.cancelled,input.slotFilled,input.disputedLine].some(v=>v!==false&&v!==true))
+    return deny('CURRENT_BUSINESS_STATE_UNKNOWN');
   if(input.cancelled||input.slotFilled||input.disputedLine)
     return deny('BUSINESS_STATE_CHANGED_RECHECK_REQUIRED');
-  if(input.consent==='opted_out'||input.consent==='unknown'||
-    (input.purpose==='marketing'&&input.consent!=='service_allowed'))
+  if(input.consent!=='service_allowed'||input.purpose!=='service')
     return deny('CURRENT_CONSENT_NOT_CONFIRMED');
-  if(!input.providerHealthy)return deny('PROVIDER_UNAVAILABLE');
+  if(input.providerHealthy!==true)return deny('PROVIDER_UNAVAILABLE');
   return {state:'PRECHECK_ONLY' as const,
     reason:'SERVER_RECHECK_REQUIRED_BEFORE_ANY_REAL_SEND',canSend:false as const};
 }
