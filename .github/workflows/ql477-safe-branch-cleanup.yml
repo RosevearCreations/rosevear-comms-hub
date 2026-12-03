@@ -1,24 +1,27 @@
-# Owner-approved Nov 19 2026 branch cleanup; protected branch main push only.
-name: QL-477 safe merged-branch cleanup
+# QL533 read-only audit replaces automatic deletion; provider evidence required.
+name: QL-533 safe branch evidence audit
 on:
   push:
     branches: [main]
     paths:
       - .github/workflows/ql477-safe-branch-cleanup.yml
+      - .github/scripts/ql477_safe_branch_cleanup.py
 permissions:
-  contents: write
+  contents: read
+  pull-requests: read
+  deployments: read
 concurrency:
   group: ql477-safe-branch-cleanup
   cancel-in-progress: false
 jobs:
-  remove-only-merged-refs:
+  review-merged-refs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify ancestry and remove only merged refs
+      - name: Review exact merged PR tips and deployment references without deleting
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 .github/scripts/ql477_safe_branch_cleanup.py
