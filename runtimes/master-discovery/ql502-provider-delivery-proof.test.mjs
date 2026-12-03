@@ -152,3 +152,47 @@ test('QL532 Site 12 sequential retry preflight, never a live send',()=>{
  for(const [delta,reason] of cases){const r=reviewQl502RetryPolicy({...base,...delta});assert.equal(r.reason,reason);assert.equal(r.canSend,false);}
  assert.deepEqual(reviewQl502RetryPolicy({...base,requestedVersion:2,currentVersion:2}),{state:'PRECHECK_ONLY',reason:'REQUERY_LIVE_OWNER_PERMISSION_AND_PROVIDER_BEFORE_SEND',canSend:false,customerWrites:false});
 });
+
+import {ql536ReviewCurrentConsent} from './ql536-source-consent.mjs';
+const now536=Date.parse('2026-12-03T20:00:00Z');
+function fixture536(app='icamp',patch={},requestPatch={}){
+ const request={sourceApp:app,tenantDigest:digest('a'),subjectDigest:digest('b'),channel:'email',
+ purpose:'SERVICE',messageId:'message_ql536',messageVersion:1,contentDigest:digest('c'),...requestPatch};
+ const policy={sourceApp:app,tenantDigest:digest('a'),sourceRevision:'a'.repeat(40),policyVersion:'policy_v1_536',
+ minimumConsentVersion:2,sourcePin:createHash('sha256').update(keys.owner.publicKey.export({format:'der',type:'spki'})).digest('hex')};
+ return {request,policy,phase:'INTAKE',sourcePublicKeyPem:pem('owner'),now:()=>now536,
+ async readCurrent(input){return signed({schema:'rosevear.comms.ql536.source-consent-readback.v1',...input,
+ sourceRevision:policy.sourceRevision,policyVersion:policy.policyVersion,consentVersion:2,decision:'SERVICE_ALLOWED',
+ preferredChannel:request.channel,suppressed:false,basis:'SOURCE_REVIEWED_SERVICE_BASIS',evidenceDigest:digest('d'),
+ issuedAtMs:now536,expiresAtMs:now536+20000,consentExpiresAtMs:now536+60000,customerDataIncluded:false,authorityTransfer:false,...patch},'owner')}};
+}
+test('QL536 four brands require current signed source evidence at each phase, never dispatch',async()=>{
+ for(const app of ['icamp','yw','devilndove','rosiedazzlers']){
+  const a=fixture536(app);
+  for(const phase of ['INTAKE','BEFORE_SEND','RETRY']){
+   const r=await ql536ReviewCurrentConsent({...a,phase});
+   assert.equal(r.state,'SOURCE_CONSENT_PRECHECK_ONLY',JSON.stringify(r));assert.equal(r.canSend,false);
+  }
+ }
+});
+test('QL536 retry re-reads current suppression; prior intake response cannot be reused',async()=>{
+ const a=fixture536();let saved,reads=0;
+ const readCurrent=async input=>{reads++;return saved??(saved=await a.readCurrent(input))};
+ assert.equal((await ql536ReviewCurrentConsent({...a,readCurrent})).state,'SOURCE_CONSENT_PRECHECK_ONLY');
+ assert.equal((await ql536ReviewCurrentConsent({...a,phase:'RETRY',readCurrent})).state,'HOLD');
+ assert.equal(reads,2);
+ const suppressed=fixture536('icamp',{suppressed:true,decision:'OPTED_OUT'});
+ assert.equal((await ql536ReviewCurrentConsent({...suppressed,phase:'RETRY'})).reason,'SUPPRESSED_OR_CONSENT_UNKNOWN');
+});
+test('QL536 rejects cross-brand, tenant, subject, channel, expiry, stale version, mixed promotion and forged signer',async()=>{
+ for(const patch of [{sourceApp:'yw'},{tenantDigest:digest('f')},{subjectDigest:digest('f')},{channel:'sms'},
+ {messageVersion:2},{preferredChannel:'sms'},{consentVersion:1},{consentExpiresAtMs:now536-1},
+ {decision:'UNKNOWN'},{suppressed:null},{basis:'INCOMING_MESSAGE_ONLY'},{sourceRevision:'f'.repeat(40)}]){
+  assert.equal((await ql536ReviewCurrentConsent(fixture536('icamp',patch))).state,'HOLD',JSON.stringify(patch));
+ }
+ for(const request of [{purpose:'MARKETING'},{purpose:'MIXED'},{channel:'voice'}]){
+  assert.equal((await ql536ReviewCurrentConsent(fixture536('icamp',{},request))).reason,'SEPARATE_PURPOSE_OR_VOICE_REVIEW_REQUIRED');
+ }
+ const a=fixture536();assert.equal((await ql536ReviewCurrentConsent({...a,sourcePublicKeyPem:pem('impostor')})).state,'HOLD');
+ assert.equal((await ql536ReviewCurrentConsent({...a,readCurrent:async()=>{throw Error('offline')}})).state,'HOLD');
+});
