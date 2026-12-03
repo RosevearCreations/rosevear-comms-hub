@@ -69,3 +69,29 @@ test('QL529 even positive count and transport fixtures cannot certify a real ten
   assert.match(q,/^select /i);assert.doesNotMatch(q,/\b(?:insert|update|delete|grant|alter|create|drop)\b/i);
  }
 });
+
+import {ql531AuditDomain} from './ql531-domain-onboarding.mjs';
+const scope531={sourceApp:'icamp',tenantDigest:'a'.repeat(64),domain:'camp.example.com',mode:'TWO_WAY',dkimSelector:'mail'};
+const resolver531=(overrides={})=>({
+ async resolveMx(){return [{priority:10,exchange:'mx.example.com'}]},
+ async resolveTxt(name){return name.startsWith('_dmarc.')?[['v=DMARC1; p=reject']]:name.includes('._domainkey.')?[['v=DKIM1; p=','A'.repeat(32)]]:[['v=spf1 include:example.com -all']]},...overrides});
+test('QL531 verifies public DNS record presence only, never ownership or mail receipt',async()=>{
+ const r=await ql531AuditDomain({scope:scope531,expectedScope:scope531,resolver:resolver531()});
+ assert.equal(r.state,'HOLD');assert.equal(r.checks.mx.status,'PRESENT');assert.equal(r.checks.spf.status,'PRESENT');assert.equal(r.checks.dmarc.status,'PRESENT');assert.equal(r.checks.dkim.status,'PRESENT');
+ assert.equal(r.fieldCertified,false);assert.equal(r.canSend,false);assert.equal(r.ownershipVerified,false);assert.equal(r.recipientObservedReply,false);
+});
+test('QL531 refuses wrong tenant, unapproved domain and invalid selector before DNS',async()=>{
+ let calls=0;const resolver=resolver531({async resolveMx(){calls++;return []},async resolveTxt(){calls++;return []}});
+ for(const scope of [{...scope531,tenantDigest:'b'.repeat(64)},{...scope531,domain:'other.example.com'},{...scope531,dkimSelector:'../x'},{...scope531,domain:'127.0.0.1'}]){
+  const r=await ql531AuditDomain({scope,expectedScope:scope531,resolver});assert.equal(r.reason,'EXACT_SOURCE_APPROVED_DOMAIN_SCOPE_REQUIRED');
+ }assert.equal(calls,0);
+});
+test('QL531 missing DNS, multiple SPF, unsafe SPF and inbound-only remain explicit HOLD',async()=>{
+ const r=await ql531AuditDomain({scope:scope531,expectedScope:scope531,resolver:resolver531({async resolveMx(){throw Object.assign(Error('timeout'),{code:'ETIMEOUT'})},async resolveTxt(n){return n===scope531.domain?[['v=spf1 -all'],['v=spf1 ~all']]:[]}})});
+ assert.equal(r.checks.mx.status,'UNAVAILABLE');assert.equal(r.checks.spf.status,'CONFLICT');assert.equal(r.checks.dkim.status,'MISSING');
+ const s=await ql531AuditDomain({scope:scope531,expectedScope:scope531,resolver:resolver531({async resolveTxt(){return [['v=spf1 +all']]}})});
+ assert.equal(s.checks.spf.status,'REVIEW');
+ const i={...scope531,mode:'INBOUND_ONLY',dkimSelector:null};
+ const f=await ql531AuditDomain({scope:i,expectedScope:i,resolver:resolver531()});
+ assert.equal(f.checks.dkim.status,'NOT_APPLICABLE');assert.equal(f.canSend,false);assert.equal(f.fieldCertified,false);
+});
