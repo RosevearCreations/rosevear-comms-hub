@@ -161,3 +161,46 @@ test('SQL is client inaccessible, no seeded identities/keys, and custody receipt
   assert.doesNotMatch(sql,/INSERT INTO public\.master_/i);
   assert.doesNotMatch(sql,/SECURITY DEFINER/i);
 });
+
+import {generateKeyPairSync,sign,createHash} from 'node:crypto';
+import {canonicalize} from '../master-discovery/manifest.mjs';
+import {ql534AdmitEnrollmentProof} from './ql534-provider-enrollment.mjs';
+const now534=Date.parse('2026-12-03T14:45:00Z');
+const rsa534=generateKeyPairSync('rsa',{modulusLength:2048}),peer534=generateKeyPairSync('ed25519');
+const fp534=k=>createHash('sha256').update(k.export({format:'der',type:'spki'})).digest('hex');
+const hash534=v=>createHash('sha256').update(v).digest('hex');
+function args534(changes={},headerChanges={},peerChanges={}){
+ const n=Math.floor(now534/1000),policy={provider:'MANAGED_KMS_OIDC',shellId:'icamp',
+  issuer:'https://issuer.example.com',subject:'workload_test_subject',audience:'comms-enrollment-test',tokenType:'JWT',
+  keyId:'key_test_534',providerKeySha256:fp534(rsa534.publicKey),peerKeySha256:fp534(peer534.publicKey),
+  sourceRevision:'a'.repeat(40),challengeNonce:'b'.repeat(64),expiresAtMs:now534+300000};
+ const enc=v=>Buffer.from(JSON.stringify(v)).toString('base64url');
+ const h=enc({alg:'RS256',typ:'JWT',kid:policy.keyId,...headerChanges});
+ const p=enc({iss:policy.issuer,sub:policy.subject,aud:policy.audience,jti:'jti_test_534',
+  iat:n-10,exp:n+60,...changes});
+ const token=h+'.'+p+'.'+sign('RSA-SHA256',Buffer.from(h+'.'+p),rsa534.privateKey).toString('base64url');
+ const payload={schema:'rosevear.comms.ql534.peer-enrollment-proof.v1',shellId:policy.shellId,
+ sourceRevision:policy.sourceRevision,providerTokenSha256:hash534(token),challengeNonce:policy.challengeNonce,
+ sourceKeySha256:policy.peerKeySha256,issuedAt:n-5,expiresAt:n+30,purpose:'METADATA_TEST_ENROLLMENT_ONLY',
+ authorityTransfer:false,customerDataIncluded:false,...peerChanges};
+ const peerPacket={payload,signature:sign(null,Buffer.from(canonicalize(payload)),peer534.privateKey).toString('base64url')};
+ const seen=new Set();
+ return {token,peerPacket,policy,providerPublicKeyPem:rsa534.publicKey.export({type:'spki',format:'pem'}),
+ peerPublicKeyPem:peer534.publicKey.export({type:'spki',format:'pem'}),now:now534,
+ replayLedger:{async claimOnce({replayKey,challengeKey}){if(seen.has(replayKey)||seen.has(challengeKey))return false;seen.add(replayKey);seen.add(challengeKey);return true}}};
+}
+test('QL534 independently pinned provider and peer signatures admit only metadata proof; repeat fails',async()=>{
+ const a=args534(),r=await ql534AdmitEnrollmentProof(a);
+ assert.equal(r.state,'SIGNED_ENROLLMENT_PROOF_ADMITTED_REVIEW_ONLY');assert.equal(r.enrolled,false);assert.equal(r.canGrant,false);assert.equal(r.canSend,false);
+ assert.equal((await ql534AdmitEnrollmentProof(a)).reason,'DUPLICATE_OR_UNAVAILABLE_ENROLLMENT_REPLAY_LEDGER');
+ assert.ok(!JSON.stringify(r).includes(a.token));
+});
+test('QL534 denies wrong issuer, subject, audience, algorithm, expiry, peer and revision before replay claim',async()=>{
+ const n=Math.floor(now534/1000);
+ for(const a of [args534({iss:'https://other.example.com'}),args534({sub:'other-workload'}),args534({aud:'other-audience'}),args534({exp:n-1}),args534({}, {alg:'none'}),args534({}, {jku:'https://untrusted.example.com'}),args534({}, {},{shellId:'yw'}),args534({}, {},{sourceRevision:'f'.repeat(40)}),args534({}, {},{challengeNonce:'f'.repeat(64)})]){
+  let claims=0;a.replayLedger={async claimOnce(){claims++;return true}};
+  assert.equal((await ql534AdmitEnrollmentProof(a)).state,'HOLD');assert.equal(claims,0);
+ }
+ const a=args534();a.policy={...a.policy,providerKeySha256:'f'.repeat(64)};
+ assert.equal((await ql534AdmitEnrollmentProof(a)).state,'HOLD');
+});
