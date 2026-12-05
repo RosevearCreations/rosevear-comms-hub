@@ -24,6 +24,7 @@ const keyFor=j=>hash([j.sourceApp,j.tenantDigest,j.businessObjectDigest,j.notice
  * file and directory fsync. A truncated/corrupt marker is HOLD, never absent.
  * No auto-delete, expiry, reactivation or copying a marker between tenants. */
 export function openQl537SuppressionLedger(directory){
+ if(process.platform==='win32')throw Error('QL537_WINDOWS_ACL_LEDGER_REQUIRED');
  if(typeof directory!=='string'||!isAbsolute(directory))throw Error('PRIVATE_ABSOLUTE_PATH_REQUIRED');
  const root=resolve(directory);mkdirSync(root,{recursive:true,mode:0o700});
  const st=lstatSync(root);if(!st.isDirectory()||st.isSymbolicLink()||(st.mode&0o077))throw Error('UNSAFE_PRIVATE_DIRECTORY');
