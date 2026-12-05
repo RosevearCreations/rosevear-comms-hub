@@ -246,7 +246,7 @@ function notice537(app='icamp',patch={}){
  return {job,policy,sourcePublicKeyPem:pub('source'),now:()=>now,
  async readCurrent(input){return signPacket({schema:'rosevear.comms.ql537.notice-state.v1',...input,sourceRevision:policy.sourceRevision,currentVersion:job.noticeVersion,currentContentDigest:job.contentDigest,businessState:'ACTIVE',issuedAtMs:now,expiresAtMs:now+10000,customerDataIncluded:false,authorityTransfer:false,...patch},'source')}};
 }
-test('QL537 cancellation, filled offer and withdrawal survive restart and outage replay without reviving old notice',async()=>harness(async w=>{
+test('QL537 cancellation, filled offer and withdrawal survive restart and outage replay without reviving old notice',{skip:process.platform==='win32'?'POSIX file custody only; Windows refusal tested separately':false},async()=>harness(async w=>{
  for(const [app,state] of [['icamp','CANCELLED'],['yw','FILLED'],['rosiedazzlers','WITHDRAWN']]){
   const folder=w.journalFile+'-'+app,ledger=openQl537SuppressionLedger(folder);
   const a=notice537(app,{businessState:state});
@@ -256,7 +256,7 @@ test('QL537 cancellation, filled offer and withdrawal survive restart and outage
   assert.equal(again.recordDigest,r.recordDigest);assert.equal(again.reason,state);assert.equal(reads,0);
  }
 }));
-test('QL537 superseded notice remains suppressed, independent new version and different tenant never inherit the marker',async()=>harness(async w=>{
+test('QL537 superseded notice remains suppressed, independent new version and different tenant never inherit the marker',{skip:process.platform==='win32'?'POSIX file custody only; Windows refusal tested separately':false},async()=>harness(async w=>{
  const ledger=openQl537SuppressionLedger(w.journalFile+'-versions');
  const a=notice537('icamp',{currentVersion:2,currentContentDigest:hex('d')});
  assert.equal((await ql537ReviewQueuedNotice({...a,ledger})).reason,'SUPERSEDED');
@@ -267,7 +267,7 @@ test('QL537 superseded notice remains suppressed, independent new version and di
  assert.equal((await ql537ReviewQueuedNotice({...active,job:newer,readCurrent:newRead,ledger})).state,'CURRENT_NOTICE_REVIEW_ONLY');
  assert.equal((await ql537ReviewQueuedNotice({...active,job:{...active.job,tenantDigest:hex('f')},ledger})).state,'HOLD');
 }));
-test('QL537 unknown, stale, forged and replayed source snapshots never persist a marker or allow send',async()=>harness(async w=>{
+test('QL537 unknown, stale, forged and replayed source snapshots never persist a marker or allow send',{skip:process.platform==='win32'?'POSIX file custody only; Windows refusal tested separately':false},async()=>harness(async w=>{
  const ledger=openQl537SuppressionLedger(w.journalFile+'-negative');
  for(const patch of [{businessState:'UNKNOWN'},{currentVersion:0},{tenantDigest:hex('f')},{sourceRevision:'f'.repeat(40)},{expiresAtMs:now-1},{currentContentDigest:hex('f')}])
   assert.equal((await ql537ReviewQueuedNotice({...notice537('icamp',patch),ledger})).state,'HOLD');
@@ -277,3 +277,5 @@ test('QL537 unknown, stale, forged and replayed source snapshots never persist a
  assert.equal((await ql537ReviewQueuedNotice({...a,ledger,readCurrent})).state,'HOLD');
  assert.equal((await ql537ReviewQueuedNotice({...a,ledger,sourcePublicKeyPem:pub('impostor')})).state,'HOLD');
 }));
+
+test('QL537 Windows refuses POSIX ledger rather than weakening ACL checks',{skip:process.platform!=='win32'},()=>harness(w=>{assert.throws(()=>openQl537SuppressionLedger(w.journalFile+'-acl'),/QL537_WINDOWS_ACL_LEDGER_REQUIRED/)}));
