@@ -95,3 +95,43 @@ test('QL531 missing DNS, multiple SPF, unsafe SPF and inbound-only remain explic
  const f=await ql531AuditDomain({scope:i,expectedScope:i,resolver:resolver531()});
  assert.equal(f.checks.dkim.status,'NOT_APPLICABLE');assert.equal(f.canSend,false);assert.equal(f.fieldCertified,false);
 });
+
+// QL538 uses independent fixture keys; no actual provider calls.
+import {generateKeyPairSync as keygen538,sign as sign538,createHash as hash538} from 'node:crypto';
+import {canonicalize as canonical538} from './manifest.mjs';
+import {ql538ReviewFailover} from './ql538-provider-failover.mjs';
+const key538=()=>keygen538('ed25519'),src538=key538(),a538=key538(),b538=key538();
+const pem538=k=>k.publicKey.export({type:'spki',format:'pem'});
+const pin538=k=>hash538('sha256').update(k.publicKey.export({type:'spki',format:'der'})).digest('hex');
+const dig538=x=>hash538('sha256').update(canonical538(x)).digest('hex');
+const packet538=(payload,k)=>({payload,signature:sign538(null,Buffer.from(canonical538(payload)),k.privateKey).toString('base64url')});
+const now538=Date.parse('2026-12-04T20:00:00Z');
+function fixture538({outcome='DEFINITIVELY_NOT_ACCEPTED',sourcePatch={},outcomePatch={},age=3000,noReceipt=false}={}){
+ const job={sourceApp:'icamp',tenantDigest:'a'.repeat(64),noticeDigest:'b'.repeat(64),recipientDigest:'c'.repeat(64),version:2,contentDigest:'d'.repeat(64)};
+ const routes=[{id:'provider_primary',channel:'sms',pin:pin538(a538),publicKeyPem:pem538(a538)},{id:'provider_backup',channel:'email',pin:pin538(b538),publicKeyPem:pem538(b538)}];
+ const policy={sourceApp:job.sourceApp,tenantDigest:job.tenantDigest,sourcePin:pin538(src538),sourcePublicKeyPem:pem538(src538),maxAttempts:2,routes};
+ const attempt={intentDigest:dig538(job),providerId:routes[0].id,channel:'sms',attempt:1,attemptDigest:'e'.repeat(64),startedAtMs:now538-age-100};
+ const p={schema:'rosevear.comms.ql538.provider-outcome.v1',intentDigest:attempt.intentDigest,providerId:attempt.providerId,channel:attempt.channel,attempt:1,attemptDigest:attempt.attemptDigest,outcome,receiptDigest:'f'.repeat(64),observedAtMs:now538-age,expiresAtMs:now538+30000,customerDataIncluded:false,authorityTransfer:false,...outcomePatch};
+ return {job,policy,now:()=>now538,readAttempts:async()=>[{...attempt,outcomePacket:noReceipt?null:packet538(p,a538)}],
+ readSource:async input=>packet538({schema:'rosevear.comms.ql538.source-route-review.v1',...input,currentVersion:2,consent:'SERVICE_ALLOWED',noticeState:'ACTIVE',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...sourcePatch},src538)};
+}
+test('QL538 definitive signed rejection plus fresh alternate-channel consent permits review only',async()=>{
+ const r=await ql538ReviewFailover(fixture538());
+ assert.equal(r.state,'APPROVED_ROUTE_REVIEW_ONLY',JSON.stringify(r));assert.equal(r.providerId,'provider_backup');assert.equal(r.channel,'email');assert.equal(r.canSend,false);
+});
+test('QL538 unknown or interrupted provider response never falls back; recovered receipt stops retry',async()=>{
+ for(const a of [fixture538({outcome:'UNKNOWN'}),fixture538({noReceipt:true})]){
+  a.readSource=async()=>{throw Error('must not read alternate channel')};
+  assert.equal((await ql538ReviewFailover(a)).reason,'AMBIGUOUS_PRIOR_ATTEMPT_RECONCILE_FIRST');
+ }
+ const r=await ql538ReviewFailover(fixture538({outcome:'ACCEPTED'}));
+ assert.equal(r.state,'ORIGINAL_RECEIPT_REVIEW_ONLY');assert.equal(r.canSend,false);
+});
+test('QL538 backoff, exhausted budget, stale version, opt-out and cross-scope proof fail closed',async()=>{
+ assert.equal((await ql538ReviewFailover(fixture538({age:100}))).reason,'BOUNDED_BACKOFF');
+ const a=fixture538();a.policy.maxAttempts=1;assert.equal((await ql538ReviewFailover(a)).reason,'RETRY_BUDGET_EXHAUSTED');
+ for(const patch of [{consent:'OPTED_OUT'},{noticeState:'CANCELLED'},{currentVersion:3},{channel:'sms'},{intentDigest:'0'.repeat(64)},{expiresAtMs:now538-1}]){
+  assert.equal((await ql538ReviewFailover(fixture538({sourcePatch:patch}))).state,'HOLD');
+ }
+ assert.equal((await ql538ReviewFailover(fixture538({outcomePatch:{attemptDigest:'0'.repeat(64)}}))).state,'HOLD');
+});
