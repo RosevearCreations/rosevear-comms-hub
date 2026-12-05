@@ -129,3 +129,30 @@ test('QL509 CLI refuses inspection on CI and never accepts activation flags',()=
   }
  }
 });
+
+import {ql533ReviewReleaseJourney} from './ql533-release-journey-review.mjs';
+test('QL533 exact release and role-scoped journey correlation never certifies operational delivery',()=>{
+ const now=2000000,scope={sourceApp:'icamp',tenantDigest:'a'.repeat(64),journeyId:'site12_arrival',role:'guest'};
+ const release={mainSha:'b'.repeat(40),ciSha:'b'.repeat(40),ciConclusion:'success',deployedSha:'b'.repeat(40),providerStatus:'READY',providerEvidenceId:'provider_123',providerObservedAtMs:now-1000};
+ const observation={...scope,sourceSha:release.mainSha,deviceKind:'EMULATED_DEVICE',evidenceId:'journey_123',observedAtMs:now-500,outcome:'PASS',fixture:false};
+ const args={release,observation,expectedScope:scope,now};
+ const r=ql533ReviewReleaseJourney(args);
+ assert.equal(r.state,'CORRELATED_READBACK_REVIEW_ONLY');assert.equal(r.fieldCertified,false);
+ for(const input of [{release:{...release,deployedSha:'c'.repeat(40)}},{release:{...release,ciConclusion:'failure'}},{observation:{...observation,tenantDigest:'f'.repeat(64)}},{observation:{...observation,fixture:true}},{observation:{...observation,outcome:'FAIL'}},{now:now+301000}]){
+  assert.equal(ql533ReviewReleaseJourney({...args,...input}).state,'HOLD');
+ }
+});
+test('QL533 branch census is read-only and protects PR, deployment and unknown tips',()=>{
+ const script=fileURLToPath(new URL('../../.github/scripts/ql477_safe_branch_cleanup.py',import.meta.url));
+ const code=`import runpy,sys
+m=runpy.run_path(sys.argv[1])
+def branch(n,s):return {"name":n,"commit":{"sha":s},"protected":False}
+def pr(n,s):return {"head":{"ref":n,"sha":s,"repo":{"full_name":m["REPO"]}},"base":{"ref":"main","sha":"mainsha"},"merged_at":"2026-12-03"}
+b=[branch("main","mainsha"),branch("dev","devsha"),branch("active","a"),branch("deployed","d"),branch("merged","m"),branch("unknown","u")]
+r=m["classify"](b,[pr("active","a")],[{"ref":"deployed","sha":"d"}],[pr("merged","m")])
+x={i["name"]:i["state"] for i in r}
+assert x=={"main":"PRESERVE_PROTECTED","dev":"PRESERVE_PROTECTED","active":"PRESERVE_OPEN_PR","deployed":"PRESERVE_GITHUB_DEPLOYMENT","merged":"MERGED_PR_TIP_PROVIDER_REVIEW_REQUIRED","unknown":"PRESERVE_UNPROVEN"}
+`;
+ const p=spawnSync(process.platform==='win32'?'python':'python3',['-c',code,script],{encoding:'utf8'});
+ assert.equal(p.status,0,p.stderr||p.error?.message);
+});
