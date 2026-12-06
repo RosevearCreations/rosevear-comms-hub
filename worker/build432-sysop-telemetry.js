@@ -66,6 +66,7 @@ export default{
     return await stub.fetch(new Request(dest,{method:"GET",headers:{authorization:request.headers.get("authorization")}}));
    }catch{return json({state:"HOLD_RECEIVER_TRUST_UNAVAILABLE",operationalAck:false},503);}
   }
+  if(url.pathname.startsWith("/internal/rosevear/master/broker/"))return json({state:"DENY_UNIMPLEMENTED_BROKER_ROUTE",operationalAck:false},404);
   if(url.pathname===PUBLIC_KEY_PATH&&request.method==="GET"){
    const stub=await signer(env);return stub.fetch("https://signer.internal/public-key");
   }
