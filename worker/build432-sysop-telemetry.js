@@ -1,3 +1,4 @@
+import {TRUST_PATH,admitTrustProbe} from "./build483-provider-trust.js";
 const TELEMETRY_PATH="/internal/rosevear/sysop/telemetry/v1";
 const PUBLIC_KEY_PATH=TELEMETRY_PATH+"/public-key";
 const HEX64=/^[a-f0-9]{64}$/;
@@ -12,7 +13,7 @@ const pem=(label,bytes)=>{const s=b64(bytes);return "-----BEGIN "+label+"-----\n
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"Content-Type":"application/json; charset=utf-8","Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Access-Control-Allow-Origin":"none"}});
 
 export class Build432Signer{
- constructor(ctx){this.storage=ctx.storage;}
+ constructor(ctx,env){this.storage=ctx.storage;this.env=env;}
  async keys(){
   let stored=await this.storage.get("ed25519-v1");
   if(stored)return stored;
@@ -24,7 +25,9 @@ export class Build432Signer{
   return stored;
  }
  async fetch(request){
-  const url=new URL(request.url),keys=await this.keys(),spki=fromB64(keys.publicSpki);
+  const url=new URL(request.url);
+  if(url.pathname==="/broker-trust/admit")return admitTrustProbe(request,this.env,this.storage);
+  const keys=await this.keys(),spki=fromB64(keys.publicSpki);
   const fingerprint=hex(await crypto.subtle.digest("SHA-256",spki));
   if(url.pathname==="/public-key"){
    return json({algorithm:"Ed25519",fingerprint,publicKeyPem:pem("PUBLIC KEY",spki),createdAt:keys.createdAt});
@@ -52,6 +55,18 @@ async function signer(env){
 export default{
  async fetch(request,env){
   const url=new URL(request.url);
+  if(url.pathname===TRUST_PATH){
+   if(request.method!=="GET"||url.searchParams.size!==3||url.searchParams.get("mode")!=="trust-probe"||!HEX64.test(url.searchParams.get("challenge")||"")||!HEX40.test(url.searchParams.get("source_revision")||""))return json({state:"DENY_SCOPE",operationalAck:false},404);
+   if(env.ROSEVEAR_BUILD483_TRUST_PROBE_ENABLED!=="true")return json({state:"HOLD_TRUST_PROBE_DISABLED",operationalAck:false},503);
+   if(!request.headers.get("authorization")?.startsWith("Bearer "))return json({state:"DENY_PROVIDER_CREDENTIAL",operationalAck:false},401);
+   try{
+    const dest=new URL("https://signer.internal/broker-trust/admit");
+    dest.searchParams.set("challenge",url.searchParams.get("challenge"));dest.searchParams.set("source_revision",url.searchParams.get("source_revision"));dest.searchParams.set("broker_revision",await sourceCommit(env,request));
+    const stub=env.BUILD432_SIGNER.get(env.BUILD432_SIGNER.idFromName("build483-provider-trust-isolated-v1"));
+    return await stub.fetch(new Request(dest,{method:"GET",headers:{authorization:request.headers.get("authorization")}}));
+   }catch{return json({state:"HOLD_RECEIVER_TRUST_UNAVAILABLE",operationalAck:false},503);}
+  }
+  if(url.pathname.startsWith("/internal/rosevear/master/broker/"))return json({state:"DENY_UNIMPLEMENTED_BROKER_ROUTE",operationalAck:false},404);
   if(url.pathname===PUBLIC_KEY_PATH&&request.method==="GET"){
    const stub=await signer(env);return stub.fetch("https://signer.internal/public-key");
   }
