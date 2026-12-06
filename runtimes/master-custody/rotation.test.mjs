@@ -204,3 +204,21 @@ test('QL534 denies wrong issuer, subject, audience, algorithm, expiry, peer and 
  const a=args534();a.policy={...a.policy,providerKeySha256:'f'.repeat(64)};
  assert.equal((await ql534AdmitEnrollmentProof(a)).state,'HOLD');
 });
+
+test('AIDP483 exact provider trust: signed token, wrong audience, expiry and forgery denial',async()=>{
+ const {generateKeyPairSync,sign}=await import('node:crypto');
+ const {verifyTrustCredential,TRUST_PATH,admitTrustProbe}=await import('../../worker/build483-provider-trust.js');
+ const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+ const jwks={keys:[{...publicKey.export({format:'jwk'}),kid:'fixture',alg:'RS256',use:'sig'}]};
+ const team='johns-projects-8f256ece',now=Date.now(),n=Math.floor(now/1000);
+ const p={iss:'https://oidc.vercel.com/'+team,aud:'https://rosevear-comms-hub.devilndovelive.workers.dev'+TRUST_PATH,sub:'owner:'+team+':project:ai-data-platform:environment:production',owner:team,owner_id:'team_77mBUmJKBlSKp9TZc9TP04pl',project:'ai-data-platform',project_id:'prj_c77qYbWkCLnC2XcfZupHh3ITo1HF',environment:'production',jti:randomUUID(),iat:n,exp:n+300,act:{aud:'https://vercel.com/'+team,iat:n-1}};
+ const make=c=>{const b=Buffer.from(JSON.stringify({alg:'RS256',typ:'JWT',kid:'fixture'})).toString('base64url')+'.'+Buffer.from(JSON.stringify(c)).toString('base64url');return b+'.'+sign('RSA-SHA256',Buffer.from(b),privateKey).toString('base64url')};
+ assert.ok(await verifyTrustCredential(make(p),jwks,now));
+ for(const q of [{...p,aud:'wrong'},{...p,project_id:'wrong'},{...p,environment:'preview'},{...p,iat:n-31,act:{...p.act,iat:n-32}},{...p,exp:n},{...p,act:{...p.act,aud:'wrong'}}])assert.equal(await verifyTrustCredential(make(q),jwks,now),null);
+ assert.equal(await verifyTrustCredential(make(p).slice(0,-2)+'xx',jwks,now),null);
+ assert.equal((await admitTrustProbe(new Request('https://signer.internal/broker-trust/admit'),{},{})).status,503);
+ const route=readFileSync(new URL('../../worker/build432-sysop-telemetry.js',import.meta.url),'utf8');
+ assert.match(route,/build483-provider-trust-isolated-v1/);
+ const source=readFileSync(new URL('../../worker/build483-provider-trust.js',import.meta.url),'utf8');
+ assert.match(source,/storage\.transaction/);assert.match(source,/DENY_REPLAY_OR_EXPIRED/);assert.match(source,/grantsCreated:0/);
+});
