@@ -206,3 +206,35 @@ test('QL540 rejects replay, cross-brand content, unapproved fields, duplicate th
  for(const patch of cases){const f=fixture540();const r=await ql540ReadCustomerContext({...f.args,readCurrent:async({challenge})=>f.response(challenge,patch)});assert.equal(r.state,'HOLD');assert.deepEqual(r.work,[]);assert.deepEqual(r.conversations,[]);}
  const f=fixture540();let saved;const adapter=async({challenge})=>saved??(saved=f.response(challenge));assert.equal((await ql540ReadCustomerContext({...f.args,readCurrent:adapter})).state,'SOURCE_CONTEXT_READ_ONLY');assert.equal((await ql540ReadCustomerContext({...f.args,readCurrent:adapter})).state,'HOLD');
 });
+
+
+import {ql542ReadContinuity} from './ql542-omnichannel-continuity.mjs';
+function fixture542(app='icamp'){
+ const f=fixture540(app),sms=key538(),email=key538(),voice=key538(),web=key538();
+ const channels=['sms','email','voice','web'],keys=[sms,email,voice,web];
+ const refs=channels.map((channel,i)=>({channel,threadRef:String(i+4).repeat(64),conversationRef:'9'.repeat(64),recipientRef:'8'.repeat(64),providerAccountRef:String(i+1).repeat(64)}));
+ const providerPins=refs.map((r,i)=>({sourceApp:app,tenantDigest:f.args.scope.tenantDigest,channel:r.channel,providerAccountRef:r.providerAccountRef,pin:pin538(keys[i]),publicKeyPem:pem538(keys[i])}));
+ const event=(i,patch={},key=keys[i])=>packet538({schema:'rosevear.comms.ql542.provider-event.v1',sourceApp:app,tenantDigest:f.args.scope.tenantDigest,providerAccountRef:refs[i].providerAccountRef,channel:refs[i].channel,providerEventRef:String(i+1).repeat(64),threadRef:refs[i].threadRef,recipientRef:refs[i].recipientRef,messageRef:'a'.repeat(64),version:i===0?1:2,kind:i===0?'INBOUND_REPLY':i===2?'CALL_COMPLETED_CLAIM':'INBOUND_INQUIRY',occurredAtMs:now538-200+i,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ const readCurrent=async({challenge})=>f.response(challenge,{conversations:refs.map(r=>({threadRef:r.threadRef,channel:r.channel,events:[]}))});
+ const snapshot=(input,patch={})=>{const {grant,...scope}=input;return packet538({schema:'rosevear.comms.ql542.continuity.v1',...scope,sourceRevision:f.args.policy.sourceRevision,bindings:refs,events:refs.map((_,i)=>event(i)),issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},f.source)};
+ return {args:{...f.args,readCurrent,providerPins,readContinuity:async input=>snapshot(input)},refs,event,snapshot,keys};
+}
+test('QL542 independently signed four-channel claims only join source-approved same-recipient conversations',async()=>{
+ for(const app of ['icamp','yw','devilndove','rosiedazzlers']){
+  const f=fixture542(app),r=await ql542ReadContinuity(f.args);
+  assert.equal(r.state,'CONTINUITY_REVIEW_ONLY',JSON.stringify(r));assert.equal(r.conversations.length,1);assert.equal(r.conversations[0].events.length,4);assert.deepEqual(r.conversations[0].channels,['email','sms','voice','web']);assert.equal(r.conversations[0].events[0].newerObservedVersionNeedsReview,true);assert.equal(r.canSend,false);assert.equal(r.humanReplyVerified,false);assert.equal(r.durableReplayVerified,false);
+ }
+});
+test('QL542 collapses exact repeats and quarantines conflicting IDs or unknown recipients/signers',async()=>{
+ const f=fixture542(),a=f.event(0),b=f.event(1),c=f.event(2),d=f.event(3);
+ const r=await ql542ReadContinuity({...f.args,readContinuity:async input=>f.snapshot(input,{events:[a,a,b,f.event(1,{version:3}),f.event(2,{recipientRef:'0'.repeat(64)}),f.event(3,{},f.keys[0])]})});
+ assert.equal(r.state,'CONTINUITY_REVIEW_ONLY');assert.equal(r.conversations[0].events.length,1);assert.equal(r.review.length,4);assert.ok(r.review.some(x=>x.reason==='EXACT_DUPLICATE_COLLAPSED'&&x.count===2));assert.ok(r.review.some(x=>x.reason==='CONFLICTING_PROVIDER_EVENT'));assert.equal(r.review.filter(x=>x.reason==='UNVERIFIED_PROVIDER_OR_RECIPIENT_MAPPING').length,2);
+});
+test('QL542 rejects foreign scope, replay, recipient conflicts, expired context and arbitrary fields',async()=>{
+ const f=fixture542();
+ for(const patch of [{tenantDigest:'f'.repeat(64)},{challenge:'0'.repeat(64)},{contextDigest:'0'.repeat(64)},{expiresAtMs:now538-1},{bindings:[...f.refs.slice(0,3),{...f.refs[3],recipientRef:'0'.repeat(64)}]},{events:[f.event(0,{tenantDigest:'f'.repeat(64)})]},{events:[f.event(0,{messageBody:'not allowed'})]}]){
+  const r=await ql542ReadContinuity({...f.args,readContinuity:async input=>f.snapshot(input,patch)});assert.equal(r.state,'HOLD');assert.deepEqual(r.conversations,[]);
+ }
+ let prior;const readContinuity=async input=>prior??(prior=f.snapshot(input));
+ assert.equal((await ql542ReadContinuity({...f.args,readContinuity})).state,'CONTINUITY_REVIEW_ONLY');assert.equal((await ql542ReadContinuity({...f.args,readContinuity})).state,'HOLD');
+});
