@@ -8,6 +8,7 @@ import {ql518BuildVersionTimeline} from './ql518VersionTimeline';
 import './ql503-delivery-history.css';
 const Ql519OldInstructionReviewSection=lazy(()=>import('./Ql519OldInstructionReviewSection'));
 const Ql530SupportDesk=lazy(()=>import('./Ql530SupportDesk'));
+const Ql541IntakeWizard=lazy(()=>import('./Ql541IntakeWizard'));
 
 /** QL-503: genuinely authenticated, RLS-scoped read of durable metadata.
  * No provider connection, send, write, or owner approval is created by UI.
@@ -72,6 +73,9 @@ function ScopedHistory({organizationId}:{organizationId:OrganizationId}){
     </Suspense>}
    {data?.state==='READY'&&<Suspense fallback={<p role="status">Loading authenticated support desk…</p>}>
      <Ql530SupportDesk key={[data.sourceApp,data.tenantDigest,data.accessRole].join(':')} data={data}/>
+   </Suspense>}
+   {data?.state==='READY'&&<Suspense fallback={<p role="status">Loading intake wizard…</p>}>
+     <Ql541IntakeWizard key={[data.sourceApp,data.tenantDigest,data.accessRole,JSON.stringify(data.messages.map(m=>[m.thread_digest,m.message_key,m.message_version,m.source_packet_digest]))].join(':')} data={data}/>
    </Suspense>}
    {data?.state==='READY'&&<>
     <p className="ql503-status" role="status">
