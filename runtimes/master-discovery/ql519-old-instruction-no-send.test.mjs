@@ -174,3 +174,35 @@ test('QL539 rejects cross-tenant, stale, wrong signer, duplicate linkage and dam
  append539(join539(f.dir,f.args.tenantDigest+'.ndjson'),'truncated');assert.equal(w.list().state,'HOLD');assert.equal(w.record(f.make('ASSIGN',r.case)).state,'HOLD');
  }finally{rm539(f.dir,{recursive:true,force:true})}
 });
+
+
+import {ql540ReadCustomerContext} from './ql540-customer-context.mjs';
+function fixture540(app='icamp'){
+ const access=key538(),source=key538(),scope={sourceApp:app,tenantDigest:'a'.repeat(64),contactRef:'b'.repeat(64),operatorDigest:'c'.repeat(64)};
+ const policy={sourceApp:app,tenantDigest:scope.tenantDigest,sourceRevision:'a'.repeat(40),accessPin:pin538(access),accessPublicKeyPem:pem538(access),sourcePin:pin538(source),sourcePublicKeyPem:pem538(source)};
+ const g={schema:'rosevear.comms.ql540.context-grant.v1',...scope,role:'operator',grantId:'d'.repeat(64),permission:'READ_CONTEXT_ONLY',issuedAtMs:now538-100,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false};
+ const workKind={icamp:'BOOKING',yw:'WORK_ORDER',devilndove:'ORDER',rosiedazzlers:'DETAIL_JOB'}[app];
+ const grant=packet538(g,access);
+ const response=(challenge,patch={})=>packet538({schema:'rosevear.comms.ql540.source-context.v1',...scope,grantId:g.grantId,challenge,sourceRevision:policy.sourceRevision,contextVersion:1,
+ conversations:[{threadRef:'e'.repeat(64),channel:'sms',events:[{eventRef:'f'.repeat(64),kind:'PROVIDER_DELIVERED_CLAIM',occurredAtMs:now538-200,version:1}]}],
+ work:[{workRef:'1'.repeat(64),kind:workKind,status:'CONFIRMED',version:2,updatedAtMs:now538-200}],
+ issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},source);
+ return {args:{scope,policy,grant,now:()=>now538,readCurrent:async ({challenge})=>response(challenge)},response,g,access,source};
+}
+test('QL540 reads four separate source-owned contexts with explicit delivery claims and work versions only',async()=>{
+ for(const app of ['icamp','yw','devilndove','rosiedazzlers']){
+  const f=fixture540(app);const r=await ql540ReadCustomerContext(f.args);
+  assert.equal(r.state,'SOURCE_CONTEXT_READ_ONLY',JSON.stringify(r));assert.equal(r.sourceApp,app);assert.equal(r.conversations[0].events[0].kind,'PROVIDER_DELIVERED_CLAIM');assert.equal(r.work[0].version,2);assert.equal(r.identityLinked,false);assert.equal(r.canSend,false);assert.equal(r.customerWrites,false);
+ }
+});
+test('QL540 wrong tenant, contact, role, signer or expired grant never reads source',async()=>{
+ for(const patch of [{tenantDigest:'0'.repeat(64)},{contactRef:'0'.repeat(64)},{role:'guest'},{expiresAtMs:now538-1},{permission:'SEND'}]){
+  const f=fixture540();let reads=0;const r=await ql540ReadCustomerContext({...f.args,grant:packet538({...f.g,...patch},f.access),readCurrent:async()=>{reads++;}});assert.equal(r.state,'HOLD');assert.equal(reads,0);
+ }
+ const f=fixture540();assert.equal((await ql540ReadCustomerContext({...f.args,grant:packet538(f.g,f.source)})).state,'HOLD');
+});
+test('QL540 rejects replay, cross-brand content, unapproved fields, duplicate threads and invalid work types',async()=>{
+ const cases=[{challenge:'0'.repeat(64)},{sourceApp:'yw'},{tenantDigest:'0'.repeat(64)},{contactRef:'0'.repeat(64)},{sourceRevision:'b'.repeat(40)},{customerDataIncluded:true},{name:'unapproved'},{work:[{workRef:'1'.repeat(64),kind:'DETAIL_JOB',status:'CONFIRMED',version:1,updatedAtMs:now538}]},{conversations:[{threadRef:'e'.repeat(64),channel:'sms',events:[]},{threadRef:'e'.repeat(64),channel:'email',events:[]}]}];
+ for(const patch of cases){const f=fixture540();const r=await ql540ReadCustomerContext({...f.args,readCurrent:async({challenge})=>f.response(challenge,patch)});assert.equal(r.state,'HOLD');assert.deepEqual(r.work,[]);assert.deepEqual(r.conversations,[]);}
+ const f=fixture540();let saved;const adapter=async({challenge})=>saved??(saved=f.response(challenge));assert.equal((await ql540ReadCustomerContext({...f.args,readCurrent:adapter})).state,'SOURCE_CONTEXT_READ_ONLY');assert.equal((await ql540ReadCustomerContext({...f.args,readCurrent:adapter})).state,'HOLD');
+});
