@@ -135,3 +135,42 @@ test('QL538 backoff, exhausted budget, stale version, opt-out and cross-scope pr
  }
  assert.equal((await ql538ReviewFailover(fixture538({outcomePatch:{attemptDigest:'0'.repeat(64)}}))).state,'HOLD');
 });
+
+
+import {openQl539Workbench} from './ql539-dead-letter-workbench.mjs';
+import {mkdtempSync as temp539,rmSync as rm539,appendFileSync as append539} from 'node:fs';
+import {tmpdir as tmp539} from 'node:os';
+import {join as join539} from 'node:path';
+const roles539=['incident','operator','provider','consumer','reply','reviewer'];
+const acts539={OPEN:['incident','INCIDENT'],ASSIGN:['operator','ASSIGNMENT'],RETRY_REVIEW:['operator','RETRY_REVIEW'],PROVIDER_ACCEPTED:['provider','PROVIDER_ACCEPTED'],PROVIDER_DELIVERED:['provider','PROVIDER_DELIVERED'],CONSUMER_ACK:['consumer','CONSUMER_ACK'],HUMAN_REPLY:['reply','HUMAN_REPLY'],RESOLVE:['reviewer','INDEPENDENT_RESOLUTION']};
+function fixture539(){
+ const dir=temp539(join539(tmp539(),'ql539-')),keys=Object.fromEntries(roles539.map(r=>[r,key538()]));
+ const trust=Object.fromEntries(roles539.map(r=>[r,{actorId:'actor_'+r,pin:pin538(keys[r]),publicKeyPem:pem538(keys[r])}]));
+ const args={directory:dir,tenantDigest:'a'.repeat(64),trust,now:()=>now538};
+ const make=(action,prior=null,patch={},signRole)=>{const [role,kind]=acts539[action];return packet538({schema:'rosevear.comms.ql539.exception.v1',tenantDigest:args.tenantDigest,incidentDigest:'b'.repeat(64),caseId:'case_539_001',intentDigest:'c'.repeat(64),sequence:prior?prior.sequence+1:1,previousDigest:prior?.lastDigest??null,action,actorId:trust[role].actorId,assigneeId:action==='OPEN'?null:'operator_001',retryBudget:1,evidenceKind:kind,evidenceDigest:dig538(action),issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},keys[signRole??role]);};
+ return {dir,args,make};
+}
+test('QL539 durable assignment, bounded review and independently signed ACK resolution survive reopen',()=>{
+ const f=fixture539();try{
+ if(process.platform==='win32'){assert.throws(()=>openQl539Workbench(f.args),/WINDOWS_ACL/);return}
+ let w=openQl539Workbench(f.args);const open=f.make('OPEN');let r=w.record(open);assert.equal(r.state,'RECORDED_REVIEW_ONLY');
+ assert.equal(w.record(open).state,'HOLD');r=w.record(f.make('ASSIGN',r.case));assert.equal(r.case.assigneeId,'operator_001');
+ r=w.record(f.make('RETRY_REVIEW',r.case));assert.equal(r.case.retryReviews,1);assert.equal(w.record(f.make('RETRY_REVIEW',r.case)).state,'HOLD');
+ r=w.record(f.make('PROVIDER_ACCEPTED',r.case));r=w.record(f.make('PROVIDER_DELIVERED',r.case));
+ assert.equal(r.case.consumerAck,false);assert.equal(w.record(f.make('RESOLVE',r.case)).state,'HOLD');
+ r=w.record(f.make('HUMAN_REPLY',r.case));assert.equal(r.case.humanReply,true);assert.equal(r.case.consumerAck,false);
+ assert.equal(w.record(f.make('CONSUMER_ACK',r.case,{},'provider')).state,'HOLD');
+ r=w.record(f.make('CONSUMER_ACK',r.case));r=w.record(f.make('RESOLVE',r.case));assert.equal(r.case.resolved,true);assert.equal(r.canSend,false);
+ w=openQl539Workbench(f.args);assert.equal(w.list().cases[0].resolved,true);assert.equal(w.record(f.make('ASSIGN',r.case)).state,'HOLD');
+ }finally{rm539(f.dir,{recursive:true,force:true})}
+});
+test('QL539 rejects cross-tenant, stale, wrong signer, duplicate linkage and damaged custody',()=>{
+ const f=fixture539();try{if(process.platform==='win32')return;
+ const w=openQl539Workbench(f.args);
+ for(const [patch,role] of [[{tenantDigest:'f'.repeat(64)},undefined],[{expiresAtMs:now538-1},undefined],[{},'operator']])assert.equal(w.record(f.make('OPEN',null,patch,role)).state,'HOLD');
+ const r=w.record(f.make('OPEN'));assert.equal(r.state,'RECORDED_REVIEW_ONLY');
+ assert.equal(w.record(f.make('OPEN',null,{caseId:'case_539_002'})).state,'HOLD');
+ assert.equal(w.record(f.make('ASSIGN',r.case,{previousDigest:'f'.repeat(64)})).state,'HOLD');
+ append539(join539(f.dir,f.args.tenantDigest+'.ndjson'),'truncated');assert.equal(w.list().state,'HOLD');assert.equal(w.record(f.make('ASSIGN',r.case)).state,'HOLD');
+ }finally{rm539(f.dir,{recursive:true,force:true})}
+});
