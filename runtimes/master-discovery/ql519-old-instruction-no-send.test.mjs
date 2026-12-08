@@ -281,3 +281,45 @@ test('QL543 exact independent signed human review never grants dispatch and reje
  let saved;const reviewDraft=async input=>saved??(saved=f.review(input));
  assert.equal((await ql543DraftReply({...args,reviewDraft})).state,'HUMAN_REVIEWED_DRAFT_ONLY');assert.equal((await ql543DraftReply({...args,reviewDraft})).state,'HOLD');
 });
+
+
+import {ql544ReviewDecision} from './ql544-customer-decision-tracking.mjs';
+function fixture544(app='icamp'){
+ const f=fixture540(app),key=key538();
+ const request={threadRef:'e'.repeat(64),workRef:'1'.repeat(64),workVersion:2,offerRef:'2'.repeat(64),offerVersion:3};
+ const offerDigest='3'.repeat(64);
+ const decision=(patch={},signer=key)=>packet538({schema:'rosevear.comms.ql544.customer-action.v1',sourceApp:app,tenantDigest:f.args.scope.tenantDigest,contactRef:f.args.scope.contactRef,...request,offerDigest,decisionRef:'4'.repeat(64),decision:'APPROVE',authentication:'AUTHENTICATED_CUSTOMER_ACTION',decidedAtMs:now538-100,customerDataIncluded:false,authorityTransfer:false,...patch},signer);
+ const snapshot=(input,patch={})=>{const {grant,...data}=input;return packet538({schema:'rosevear.comms.ql544.source-decision.v1',...data,offerDigest,offerKind:app==='icamp'?'ADD_ON':'QUOTE',offerState:'OPEN',offerIssuedAtMs:now538-500,offerExpiresAtMs:now538+20000,sourceRevision:f.args.policy.sourceRevision,decisionPacket:decision(),sourceDisposition:'PENDING_REVIEW',committedDecisionDigest:null,committedReceiptRef:null,issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},f.source)};
+ const decisionPolicy={sourceApp:app,tenantDigest:f.args.scope.tenantDigest,pin:pin538(key),publicKeyPem:pem538(key)};
+ return {args:{...f.args,request,decisionPolicy,readDecision:async input=>snapshot(input)},f,decision,snapshot};
+}
+test('QL544 explicit decision stays pending until owning source claims matching committed receipt',async()=>{
+ for(const app of ['icamp','yw','rosiedazzlers','devilndove']){
+  const f=fixture544(app),pending=await ql544ReviewDecision(f.args);
+  assert.equal(pending.state,'CUSTOMER_DECISION_PENDING_SOURCE_REVIEW',JSON.stringify(pending));assert.equal(pending.sourceDecisionClaim,'APPROVE');assert.equal(pending.customerWrites,false);assert.equal(pending.canSend,false);
+  const d=f.decision(),r=await ql544ReviewDecision({...f.args,readDecision:async input=>f.snapshot(input,{decisionPacket:d,offerState:'ACCEPTED',sourceDisposition:'COMMITTED_APPROVAL',committedDecisionDigest:dig538(d),committedReceiptRef:'5'.repeat(64)})});assert.equal(r.state,'SOURCE_COMMITTED_DECISION_CLAIM',JSON.stringify(r));assert.equal(r.fieldCertified,false);assert.equal(r.financialWrites,false);
+  const no=await ql544ReviewDecision({...f.args,readDecision:async input=>f.snapshot(input,{decisionPacket:null,sourceDisposition:'NONE'})});assert.equal(no.state,'NO_EXPLICIT_DECISION');assert.equal(no.sourceDecisionClaim,null);
+ }
+});
+test('QL544 decline, requested changes, stale offers and missing committed proof remain distinct',async()=>{
+ const f=fixture544();
+ for(const decision of ['DECLINE','REQUEST_CHANGE']){
+  const r=await ql544ReviewDecision({...f.args,readDecision:async input=>f.snapshot(input,{decisionPacket:f.decision({decision})})});assert.equal(r.state,'CUSTOMER_DECISION_PENDING_SOURCE_REVIEW');assert.equal(r.sourceDecisionClaim,decision);
+ }
+ for(const offerState of ['SUPERSEDED','CANCELLED','EXPIRED']){
+  const r=await ql544ReviewDecision({...f.args,readDecision:async input=>f.snapshot(input,{offerState})});assert.equal(r.state,'OBSOLETE_DECISION_REVIEW');assert.equal(r.sourceDecisionClaim,null);
+ }
+ for(const patch of [{offerState:'ACCEPTED'},{sourceDisposition:'COMMITTED_APPROVAL',decisionPacket:null},{sourceDisposition:'COMMITTED_APPROVAL',offerState:'ACCEPTED',committedDecisionDigest:'0'.repeat(64),committedReceiptRef:'5'.repeat(64)}]){
+  assert.equal((await ql544ReviewDecision({...f.args,readDecision:async input=>f.snapshot(input,patch)})).state,'HOLD');
+ }
+});
+test('QL544 rejects delivery as consent, wrong signer, foreign offer, replay and arbitrary fields',async()=>{
+ const f=fixture544();
+ for(const patch of [{authentication:'PROVIDER_DELIVERED'},{offerVersion:2},{tenantDigest:'0'.repeat(64)},{decidedAtMs:now538-1000},{decision:'DELIVERED'},{text:'not permitted'}]){
+  assert.equal((await ql544ReviewDecision({...f.args,readDecision:async input=>f.snapshot(input,{decisionPacket:f.decision(patch)})})).state,'HOLD');
+ }
+ for(const patch of [{challenge:'0'.repeat(64)},{contextDigest:'0'.repeat(64)},{offerVersion:4},{expiresAtMs:now538-1},{decisionPacket:f.decision({},f.f.source)}]){
+  assert.equal((await ql544ReviewDecision({...f.args,readDecision:async input=>f.snapshot(input,patch)})).state,'HOLD');
+ }
+ let saved;const readDecision=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql544ReviewDecision({...f.args,readDecision})).state,'CUSTOMER_DECISION_PENDING_SOURCE_REVIEW');assert.equal((await ql544ReviewDecision({...f.args,readDecision})).state,'HOLD');
+});
