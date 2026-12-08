@@ -323,3 +323,39 @@ test('QL544 rejects delivery as consent, wrong signer, foreign offer, replay and
  }
  let saved;const readDecision=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql544ReviewDecision({...f.args,readDecision})).state,'CUSTOMER_DECISION_PENDING_SOURCE_REVIEW');assert.equal((await ql544ReviewDecision({...f.args,readDecision})).state,'HOLD');
 });
+
+
+import {ql545ReviewStayNotice} from './ql545-icamp-stay-notices.mjs';
+function fixture545(){
+ const f=fixture540('icamp'),guest=key538();
+ const request={threadRef:'e'.repeat(64),stayRef:'1'.repeat(64),stayVersion:2,noticeRef:'2'.repeat(64),noticeVersion:1,contentDigest:'3'.repeat(64)};
+ const reply=(patch={},key=guest)=>packet538({schema:'rosevear.comms.ql545.guest-action.v1',sourceApp:'icamp',tenantDigest:f.args.scope.tenantDigest,contactRef:f.args.scope.contactRef,threadRef:request.threadRef,stayRef:request.stayRef,noticeRef:request.noticeRef,noticeVersion:request.noticeVersion,contentDigest:request.contentDigest,replyRef:'4'.repeat(64),action:'REQUEST_CHANGE',authentication:'AUTHENTICATED_GUEST_ACTION',occurredAtMs:now538-10,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ const snapshot=(input,patch={})=>{const {grant,...data}=input;return packet538({schema:'rosevear.comms.ql545.stay-notice.v1',...data,sourceRevision:f.args.policy.sourceRevision,kind:'ARRIVAL_CHANGE',currentNoticeVersion:1,currentContentDigest:request.contentDigest,stayState:'CONFIRMED',itemState:'OPEN',staffState:'REVIEWED',consent:'SERVICE_ALLOWED',transport:'AVAILABLE',replyPacket:null,issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},f.source)};
+ return {args:{...f.args,request,replyPolicy:{sourceApp:'icamp',tenantDigest:f.args.scope.tenantDigest,pin:pin538(guest),publicKeyPem:pem538(guest)},readNotice:async input=>snapshot(input)},snapshot,reply,f};
+}
+test('QL545 distinguishes arrival, maintenance, paid delivery, staff updates and departure without folio or access writes',async()=>{
+ const f=fixture545();
+ for(const patch of [{},{kind:'SITE_FAULT',itemState:'IN_PROGRESS',stayState:'CHECKED_IN'},{kind:'PAID_DELIVERY',itemState:'CONFIRMED',stayState:'CHECKED_IN'},{kind:'STAFF_UPDATE'},{kind:'DEPARTURE_REMINDER',stayState:'CHECKED_IN'}]){
+  const r=await ql545ReviewStayNotice({...f.args,readNotice:async input=>f.snapshot(input,patch)});assert.equal(r.state,'CURRENT_STAY_NOTICE_REVIEW_ONLY',JSON.stringify(r));assert.equal(r.folioWrites,false);assert.equal(r.gateAccessAuthorized,false);assert.equal(r.canSend,false);
+ }
+ const r=await ql545ReviewStayNotice({...f.args,readNotice:async input=>f.snapshot(input,{kind:'PAID_DELIVERY',itemState:'CANCELLED'})});assert.equal(r.state,'OBSOLETE_NOTICE_REVIEW');
+});
+test('QL545 requires fresh source on outage recovery, suppresses obsolete arrival instructions and marks older guest replies',async()=>{
+ const f=fixture545();
+ const read=patch=>ql545ReviewStayNotice({...f.args,readNotice:async input=>f.snapshot(input,patch)});
+ assert.equal((await read({transport:'OUTAGE'})).state,'TRANSPORT_HOLD_RECHECK_CURRENT_SOURCE');
+ const r=await read({currentNoticeVersion:2,currentContentDigest:'5'.repeat(64),replyPacket:f.reply()});
+ assert.equal(r.state,'OBSOLETE_NOTICE_REVIEW');assert.equal(r.replyState,'OLDER_VERSION_STAFF_REVIEW');
+ assert.equal((await read({consent:'OPTED_OUT'})).state,'CONSENT_HOLD');
+ assert.equal((await read({stayState:'CHECKED_OUT'})).state,'STAY_PHASE_REVIEW');
+ assert.equal((await read({replyPacket:f.reply()})).replyState,'GUEST_ACTION_CLAIM_REVIEW');
+});
+test('QL545 rejects wrong source, stale scope, conflicting content, provider-only reply and replay',async()=>{
+ const f=fixture545();
+ for(const patch of [{kind:'SITE_FAULT',itemState:'FULFILLED'},{currentContentDigest:'0'.repeat(64)},{tenantDigest:'0'.repeat(64)},{challenge:'0'.repeat(64)},{replyPacket:f.reply({authentication:'PROVIDER_DELIVERED'})},{replyPacket:f.reply({noticeVersion:2})},{replyPacket:f.reply({},f.f.source)}]){
+  assert.equal((await ql545ReviewStayNotice({...f.args,readNotice:async input=>f.snapshot(input,patch)})).state,'HOLD');
+ }
+ let prior;const readNotice=async input=>prior??(prior=f.snapshot(input));
+ assert.equal((await ql545ReviewStayNotice({...f.args,readNotice})).state,'CURRENT_STAY_NOTICE_REVIEW_ONLY');assert.equal((await ql545ReviewStayNotice({...f.args,readNotice})).state,'HOLD');
+ assert.equal((await ql545ReviewStayNotice({...f.args,scope:{...f.args.scope,sourceApp:'yw'}})).state,'HOLD');
+});
