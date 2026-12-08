@@ -238,3 +238,46 @@ test('QL542 rejects foreign scope, replay, recipient conflicts, expired context 
  let prior;const readContinuity=async input=>prior??(prior=f.snapshot(input));
  assert.equal((await ql542ReadContinuity({...f.args,readContinuity})).state,'CONTINUITY_REVIEW_ONLY');assert.equal((await ql542ReadContinuity({...f.args,readContinuity})).state,'HOLD');
 });
+
+
+import {ql543DraftReply} from './ql543-source-grounded-drafting.mjs';
+function fixture543(app='icamp'){
+ const f=fixture540(app),reviewer=key538();
+ const request={threadRef:'e'.repeat(64),workRef:'1'.repeat(64),workVersion:2};
+ const authorize=(input,patch={},key=f.source)=>{const {grant,...data}=input;return packet538({schema:'rosevear.comms.ql543.disclosure.v1',...data,sourceRevision:f.args.policy.sourceRevision,disclosure:'STATUS_ONLY_REPLY_DRAFT',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key)};
+ const reviewPolicy={sourceApp:app,tenantDigest:f.args.scope.tenantDigest,operatorDigest:f.args.scope.operatorDigest,pin:pin538(reviewer),publicKeyPem:pem538(reviewer)};
+ const review=(input,patch={},key=reviewer)=>packet538({schema:'rosevear.comms.ql543.human-review.v1',...f.args.scope,draftDigest:input.draftDigest,challenge:input.challenge,decision:'APPROVE_DRAFT',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ return {args:{...f.args,request,authorizeDisclosure:async input=>authorize(input),selectTone:async()=>({tone:'WARM'})},f,authorize,review,reviewPolicy};
+}
+test('QL543 drafts only the selected current work status for four isolated businesses and cites source version',async()=>{
+ for(const app of ['icamp','yw','devilndove','rosiedazzlers']){
+  const f=fixture543(app);let seen;
+  const r=await ql543DraftReply({...f.args,selectTone:async input=>{seen=input;return {tone:'BRIEF'}}});
+  assert.equal(r.state,'DRAFT_REVIEW_REQUIRED',JSON.stringify(r));assert.deepEqual(Object.keys(seen).sort(),['allowedTones','status','task','workKind']);assert.equal(r.draft.citations[0].sourceApp,app);assert.equal(r.draft.citations[0].recordVersion,2);assert.match(r.draft.text,/confirmed/);assert.equal(r.canSend,false);assert.equal(r.humanApprovalVerified,false);
+ }
+});
+test('QL543 denies stale work, unknown status, foreign disclosure, replay and ungrounded model text',async()=>{
+ const f=fixture543();
+ for(const patch of [{workVersion:1},{threadRef:'0'.repeat(64)}]){
+  const r=await ql543DraftReply({...f.args,request:{...f.args.request,...patch},selectTone:async()=>{throw Error('must not call model')}});assert.equal(r.state,'HOLD');
+ }
+ for(const patch of [{tenantDigest:'0'.repeat(64)},{workRef:'0'.repeat(64)},{challenge:'0'.repeat(64)},{disclosure:'SEND'},{expiresAtMs:now538-1}]){
+  assert.equal((await ql543DraftReply({...f.args,authorizeDisclosure:async input=>f.authorize(input,patch)})).state,'HOLD');
+ }
+ for(const selection of [{tone:'WARM',text:'invented price'},{tone:'FREEFORM'},'free text']){
+  assert.equal((await ql543DraftReply({...f.args,selectTone:async()=>selection})).state,'HOLD');
+ }
+ let prior;const authorizeDisclosure=async input=>prior??(prior=f.authorize(input));
+ assert.equal((await ql543DraftReply({...f.args,authorizeDisclosure})).state,'DRAFT_REVIEW_REQUIRED');assert.equal((await ql543DraftReply({...f.args,authorizeDisclosure})).state,'HOLD');
+});
+test('QL543 exact independent signed human review never grants dispatch and rejects altered/replayed decisions',async()=>{
+ const f=fixture543(),args={...f.args,reviewPolicy:f.reviewPolicy};
+ const r=await ql543DraftReply({...args,reviewDraft:async input=>f.review(input)});assert.equal(r.state,'HUMAN_REVIEWED_DRAFT_ONLY',JSON.stringify(r));assert.equal(r.humanApprovalVerified,true);assert.equal(r.canSend,false);assert.equal(r.dispatchAuthorized,false);
+ assert.equal((await ql543DraftReply({...args,reviewDraft:async input=>f.review(input,{decision:'REJECT_DRAFT'})})).state,'DRAFT_REJECTED');
+ for(const patch of [{draftDigest:'0'.repeat(64)},{challenge:'0'.repeat(64)},{operatorDigest:'0'.repeat(64)},{expiresAtMs:now538-1}]){
+  assert.equal((await ql543DraftReply({...args,reviewDraft:async input=>f.review(input,patch)})).state,'HOLD');
+ }
+ assert.equal((await ql543DraftReply({...args,reviewDraft:async input=>f.review(input,{},f.f.source)})).state,'HOLD');
+ let saved;const reviewDraft=async input=>saved??(saved=f.review(input));
+ assert.equal((await ql543DraftReply({...args,reviewDraft})).state,'HUMAN_REVIEWED_DRAFT_ONLY');assert.equal((await ql543DraftReply({...args,reviewDraft})).state,'HOLD');
+});
