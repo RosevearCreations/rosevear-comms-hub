@@ -1,0 +1,3 @@
+# QL-546 — Yard Workers seasonal dispatch and service notices
+
+Private current source-signed notice review: YW608 dispatch snapshot, YW609 recorded weather with six-hour review limit, YW611 property protection revision, offline reconciliation and current notice/consent/transport. No schedule change, safety clearance, pricing, customer send or durable replay. Source adapter must attest actual company/work/route/zone and service-date evidence, not browser flags. Actual adapter, persistence, authenticated UI and field acceptance remain outstanding. Source refs YW main 6c21bdba and dev f8bd0a43 (YW611 not yet production). Tests in mandatory QL519 suite.
