@@ -359,3 +359,22 @@ test('QL545 rejects wrong source, stale scope, conflicting content, provider-onl
  assert.equal((await ql545ReviewStayNotice({...f.args,readNotice})).state,'CURRENT_STAY_NOTICE_REVIEW_ONLY');assert.equal((await ql545ReviewStayNotice({...f.args,readNotice})).state,'HOLD');
  assert.equal((await ql545ReviewStayNotice({...f.args,scope:{...f.args.scope,sourceApp:'yw'}})).state,'HOLD');
 });
+
+
+import {ql546ReviewSeasonalNotice} from './ql546-yw-seasonal-notices.mjs';
+
+function fixtureNotice546(app,schema,detail){
+ const f=fixture540(app),request={threadRef:'e'.repeat(64),workRef:'1'.repeat(64),workVersion:2,noticeRef:'2'.repeat(64),noticeVersion:1,contentDigest:'3'.repeat(64)};
+ const snapshot=(input,patch={})=>{const {grant,...data}=input;return packet538({schema,...data,sourceRevision:f.args.policy.sourceRevision,currentNoticeVersion:1,currentContentDigest:request.contentDigest,noticeState:'ACTIVE',consent:'SERVICE_ALLOWED',transport:'AVAILABLE',detail,issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},f.source)};
+ return {args:{...f.args,request,readNotice:async input=>snapshot(input)},snapshot,detail};
+}
+
+test('QL546 current weather, snow route, no-work revisions and offline recovery stay source-owned',async()=>{
+ const f=fixtureNotice546('yw','rosevear.comms.ql546.seasonal-notice.v1',{kind:'SNOW_ROUTE_STATUS',dispatchState:'PLANNED',weatherState:'CURRENT_OBSERVATION',weatherObservedAtMs:now538-1000,zoneState:'CLEAR',noticeZoneVersion:1,currentZoneVersion:1,offlineState:'ONLINE'});
+ const read=(detail={},patch={})=>ql546ReviewSeasonalNotice({...f.args,readNotice:async input=>f.snapshot(input,{detail:{...f.detail,...detail},...patch})});
+ const current=await read();assert.equal(current.state,'CURRENT_SEASONAL_NOTICE_REVIEW_ONLY',JSON.stringify(current));assert.equal(current.dispatchAuthorized,false);assert.equal(current.financialWrites,false);assert.equal(current.canSend,false);
+ for(const [detail,state] of [[{weatherState:'DELAY_REQUIRED'},'DELAY_NOTICE_REVIEW_ONLY'],[{zoneState:'RESTRICTED'},'NO_WORK_ZONE_NOTICE_REVIEW_ONLY'],[{currentZoneVersion:2},'OBSOLETE_DISPATCH_REVIEW'],[{offlineState:'PENDING_RECONCILIATION'},'OFFLINE_RECONCILIATION_REQUIRED'],[{weatherObservedAtMs:now538-7*3600000},'WEATHER_EVIDENCE_REVIEW_REQUIRED']])assert.equal((await read(detail)).state,state);
+ assert.equal((await read({},{transport:'OUTAGE'})).state,'TRANSPORT_HOLD_RECHECK_CURRENT_SOURCE');assert.equal((await read({},{currentNoticeVersion:2})).state,'OBSOLETE_NOTICE_REVIEW');
+ assert.equal((await read({},{tenantDigest:'0'.repeat(64)})).state,'HOLD');assert.equal((await read({price:100})).state,'HOLD');
+ let saved;const readNotice=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql546ReviewSeasonalNotice({...f.args,readNotice})).state,'CURRENT_SEASONAL_NOTICE_REVIEW_ONLY');assert.equal((await ql546ReviewSeasonalNotice({...f.args,readNotice})).state,'HOLD');
+});
