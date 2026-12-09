@@ -487,3 +487,39 @@ test('QL550 exact agent assignment, auditor redaction and cross-tenant/queue rej
  }
  let saved;const readQueue=async input=>saved??(saved=agent.snapshot(input));assert.equal((await ql550ReadSupportQueue({...agent.args,readQueue})).state,'ROLE_SCOPED_SUPPORT_QUEUE_REVIEW_ONLY');assert.equal((await ql550ReadSupportQueue({...agent.args,readQueue})).state,'HOLD');
 });
+
+
+import {ql551ReviewEvidence} from './ql551-private-evidence-handoff.mjs';
+function fixture551(app='icamp'){
+ const f=fixture540('icamp'),scanner=key538(),internal=app==='rosevear-ai-hub';
+ const scope={sourceApp:app,scopeClass:internal?'INTERNAL_HUB_EVIDENCE':'BUSINESS_TENANT_ATTACHMENT',tenantDigest:internal?null:'a'.repeat(64),operatorDigest:'c'.repeat(64),caseRef:'1'.repeat(64),fileRef:'2'.repeat(64),fileVersion:1,contentDigest:'3'.repeat(64)};
+ const policy={...f.args.policy,sourceApp:app,scopeClass:scope.scopeClass,tenantDigest:scope.tenantDigest,scannerPin:pin538(scanner),scannerPublicKeyPem:pem538(scanner),scannerRevision:'b'.repeat(40)};
+ const grantRef='4'.repeat(64);
+ const grant=packet538({schema:'rosevear.comms.ql551.attachment-grant.v1',...scope,grantRef,purpose:'PRIVATE_EVIDENCE_REVIEW_ONLY',issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false},f.access);
+ const source=(input,patch={})=>{const {grant,...data}=input;return packet538({schema:'rosevear.comms.ql551.source-reference.v1',...data,grantRef,sourceRevision:policy.sourceRevision,currentFileVersion:1,currentContentDigest:scope.contentDigest,referenceState:'ACTIVE',disclosure:'PRIVATE_REVIEW_APPROVED',mime:'application/pdf',byteLength:1024,referenceExpiresAtMs:now538+8000,issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},f.source)};
+ const scan=(input,patch={},key=scanner)=>packet538({schema:'rosevear.comms.ql551.scan-attestation.v1',...input,scannerRevision:policy.scannerRevision,detectedMime:'application/pdf',byteLength:1024,verdict:'CLEAN',scannedAtMs:now538-10,issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ return {args:{scope,policy,grant,readReference:async input=>source(input),readScan:async input=>scan(input),now:()=>now538},source,scan,f};
+}
+test('QL551 independently signed scan and fresh source reread for four businesses and separate internal AI Hub scope',async()=>{
+ for(const app of ['icamp','yw','rosiedazzlers','devilndove','rosevear-ai-hub']){
+  const f=fixture551(app);let reads=0;
+  const r=await ql551ReviewEvidence({...f.args,readReference:async input=>{reads++;return f.source(input)}});
+  assert.equal(r.state,'PRIVATE_EVIDENCE_REFERENCE_REVIEW_ONLY',JSON.stringify(r));assert.equal(reads,2);assert.equal(r.reference.sourceApp,app);assert.equal(r.reference.tenantDigest,app==='rosevear-ai-hub'?null:'a'.repeat(64));assert.equal(r.reference.expiresAtMs,now538+8000);assert.equal(r.canDownload,false);assert.equal(r.canSend,false);assert.equal(r.bytesTransferred,false);assert.equal(r.quarantinePersisted,false);assert.equal(r.fieldCertified,false);
+ }
+});
+test('QL551 rejects revoked, expired, stale, unsupported, mismatched, foreign and bearer-link references',async()=>{
+ const f=fixture551();
+ for(const [patch,reason] of [[{referenceState:'REVOKED'},'REVOKED_EXPIRED_OR_SUPERSEDED_REFERENCE'],[{referenceExpiresAtMs:now538-1},'REVOKED_EXPIRED_OR_SUPERSEDED_REFERENCE'],[{currentFileVersion:2},'REVOKED_EXPIRED_OR_SUPERSEDED_REFERENCE'],[{currentContentDigest:'0'.repeat(64)},'IMMUTABLE_FILE_DIGEST_CONFLICT'],[{mime:'application/zip'},'UNSUPPORTED_FILE_QUARANTINE_REQUIRED'],[{byteLength:21*1024*1024},'UNSUPPORTED_FILE_QUARANTINE_REQUIRED'],[{referenceState:'QUARANTINED'},'SOURCE_QUARANTINE_REVIEW']]){
+  const r=await ql551ReviewEvidence({...f.args,readReference:async input=>f.source(input,patch),readScan:async()=>{throw Error('must not scan')}});assert.equal(r.reason,reason);assert.equal(r.reference,null);
+ }
+ for(const patch of [{tenantDigest:'0'.repeat(64)},{fileRef:'0'.repeat(64)},{challenge:'0'.repeat(64)},{url:'https://example.invalid/private'},{disclosure:'UNKNOWN'}]){
+  assert.equal((await ql551ReviewEvidence({...f.args,readReference:async input=>f.source(input,patch)})).state,'HOLD');
+ }
+ for(const patch of [{verdict:'MALICIOUS'},{verdict:'ERROR'},{detectedMime:'application/zip'},{contentDigest:'0'.repeat(64)},{scannedAtMs:now538-300001},{byteLength:2048},{challenge:'0'.repeat(64)}]){
+  const r=await ql551ReviewEvidence({...f.args,readScan:async input=>f.scan(input,patch)});assert.equal(r.state,'HOLD');assert.equal(r.reference,null);
+ }
+ assert.equal((await ql551ReviewEvidence({...f.args,readScan:async input=>f.scan(input,{},f.f.source)})).state,'HOLD');
+ let reads=0;const revoked=await ql551ReviewEvidence({...f.args,readReference:async input=>f.source(input,++reads===2?{referenceState:'REVOKED'}:{})});assert.equal(revoked.reason,'REVOKED_EXPIRED_OR_SUPERSEDED_REFERENCE');
+ let saved;assert.equal((await ql551ReviewEvidence({...f.args,readReference:async input=>saved??(saved=f.source(input))})).state,'HOLD');
+ const hub=fixture551('rosevear-ai-hub');assert.equal((await ql551ReviewEvidence({...hub.args,scope:{...hub.args.scope,tenantDigest:'a'.repeat(64)}})).state,'HOLD');
+});
