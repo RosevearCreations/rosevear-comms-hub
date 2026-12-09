@@ -1,0 +1,3 @@
+# QL-547 — Rosie Dazzlers booking and detailing handover
+
+Private source-signed review for exact booking/job and notice, water/power/driveway readiness, versioned priority/time window, private current handover revision and deferred follow-up. No link token, signed storage URL, photo, payment, price or actual customer send. Source basis main a21e08ce, handover938 staff/progress endpoints and revision-safe save942, maintenance follow-up943; source must resolve actual report and progress access on every read. No autonomous booking or follow-up action. Actual source adapter, durable replay, UI and real field acceptance outstanding. Tests in mandatory QL519 suite.
