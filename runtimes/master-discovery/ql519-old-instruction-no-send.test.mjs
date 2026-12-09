@@ -389,3 +389,35 @@ test('QL547 booking readiness, current window and priority, private handover and
  assert.equal((await read({privateUrl:'unapproved'})).state,'HOLD');assert.equal((await read({},{consent:'OPTED_OUT'})).state,'CONSENT_HOLD');assert.equal((await read({},{sourceApp:'yw'})).state,'HOLD');
  let saved;const readNotice=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql547ReviewDetailingNotice({...f.args,readNotice})).state,'CURRENT_BOOKING_NOTICE_REVIEW_ONLY');assert.equal((await ql547ReviewDetailingNotice({...f.args,readNotice})).state,'HOLD');
 });
+
+
+import {ql548ReviewWorkshopNotice} from './ql548-devilndove-workshop-notices.mjs';
+test('QL548 proof changes, workshop progress, shipment, pickup and repair review are source-owned',async()=>{
+ const f=fixtureNotice546('devilndove','rosevear.comms.ql548.workshop-notice.v1',{kind:'CUSTOMER_PROGRESS',orderState:'IN_PROGRESS',noticeProofVersion:1,currentProofVersion:1,proofState:'APPROVED',internalApproval:'APPROVED',progressStage:'PRODUCTION_IN_PROGRESS',progressEvidence:'SOURCE_APPROVED_WORKSHOP_RECORD',customerVisibleApproved:true,noticeProgressVersion:1,currentProgressVersion:1,fulfillmentEvidence:'NONE',repairState:'NONE'});
+ const read=(detail={},patch={})=>ql548ReviewWorkshopNotice({...f.args,readNotice:async input=>f.snapshot(input,{detail:{...f.detail,...detail},...patch})});
+ const current=await read();assert.equal(current.state,'CURRENT_WORKSHOP_PROGRESS_REVIEW_ONLY',JSON.stringify(current));assert.equal(current.canSend,false);assert.equal(current.financialWrites,false);assert.equal(current.fieldCertified,false);
+ const cases=[
+ [{kind:'DESIGN_PROOF',proofState:'CHANGES_REQUESTED'},'DESIGN_PROOF_RESPONSE_REVIEW_ONLY'],
+ [{kind:'DESIGN_PROOF',internalApproval:'PENDING'},'PROOF_STATUS_REVIEW_REQUIRED'],
+ [{kind:'DESIGN_PROOF'},'PROOF_APPROVAL_REVIEW_ONLY'],
+ [{currentProofVersion:2},'OBSOLETE_WORKSHOP_NOTICE_REVIEW'],
+ [{currentProgressVersion:2},'OBSOLETE_WORKSHOP_NOTICE_REVIEW'],
+ [{customerVisibleApproved:false},'SOURCE_CUSTOMER_DISCLOSURE_REVIEW_REQUIRED'],
+ [{progressEvidence:'EQUIPMENT_OBSERVATION_ONLY'},'WORKSHOP_SOURCE_EVIDENCE_REQUIRED'],
+ [{progressStage:'COMPLETION_REVIEW',orderState:'COMPLETE',progressEvidence:'EQUIPMENT_OBSERVATION_ONLY'},'WORKSHOP_SOURCE_EVIDENCE_REQUIRED'],
+ [{progressStage:'COMPLETION_REVIEW'},'SOURCE_COMPLETION_RECHECK'],
+ [{kind:'SHIPPING_UPDATE',fulfillmentEvidence:'PACKING_REVIEW'},'FULFILLMENT_EVIDENCE_REQUIRED'],
+ [{kind:'SHIPPING_UPDATE',fulfillmentEvidence:'SOURCE_RECORDED_SHIPPING_RECEIPT'},'SOURCE_FULFILLMENT_RECEIPT_REVIEW_ONLY'],
+ [{kind:'PICKUP_UPDATE',fulfillmentEvidence:'SOURCE_RECORDED_PICKUP_RECEIPT'},'SOURCE_FULFILLMENT_RECEIPT_REVIEW_ONLY'],
+ [{kind:'SHIPPING_UPDATE',fulfillmentEvidence:'DAMAGE_HOLD'},'FULFILLMENT_EXCEPTION_REVIEW'],
+ [{kind:'REPAIR_FOLLOW_UP',repairState:'REQUESTED'},'REPAIR_FOLLOW_UP_REVIEW_ONLY'],
+ [{kind:'REPAIR_FOLLOW_UP',repairState:'SOURCE_CONFIRMED_COMPLETE',progressEvidence:'EQUIPMENT_OBSERVATION_ONLY'},'WORKSHOP_SOURCE_EVIDENCE_REQUIRED']
+ ];for(const [detail,state] of cases)assert.equal((await read(detail)).state,state);
+ assert.equal((await read({privateProofUrl:'unapproved'})).state,'HOLD');
+ assert.equal((await read({},{consent:'OPTED_OUT'})).state,'CONSENT_HOLD');
+ assert.equal((await read({},{transport:'OUTAGE'})).state,'TRANSPORT_HOLD_RECHECK_CURRENT_SOURCE');
+ assert.equal((await read({},{tenantDigest:'0'.repeat(64)})).state,'HOLD');
+ let saved;const readNotice=async input=>saved??(saved=f.snapshot(input));
+ assert.equal((await ql548ReviewWorkshopNotice({...f.args,readNotice})).state,'CURRENT_WORKSHOP_PROGRESS_REVIEW_ONLY');
+ assert.equal((await ql548ReviewWorkshopNotice({...f.args,readNotice})).state,'HOLD');
+});
