@@ -378,3 +378,14 @@ test('QL546 current weather, snow route, no-work revisions and offline recovery 
  assert.equal((await read({},{tenantDigest:'0'.repeat(64)})).state,'HOLD');assert.equal((await read({price:100})).state,'HOLD');
  let saved;const readNotice=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql546ReviewSeasonalNotice({...f.args,readNotice})).state,'CURRENT_SEASONAL_NOTICE_REVIEW_ONLY');assert.equal((await ql546ReviewSeasonalNotice({...f.args,readNotice})).state,'HOLD');
 });
+
+
+import {ql547ReviewDetailingNotice} from './ql547-rosie-detailing-notices.mjs';
+test('QL547 booking readiness, current window and priority, private handover and deferred follow-up remain distinct',async()=>{
+ const f=fixtureNotice546('rosiedazzlers','rosevear.comms.ql547.detailing-notice.v1',{kind:'BOOKING_READINESS',bookingState:'CONFIRMED',water:'AVAILABLE',power:'AVAILABLE',driveway:'AVAILABLE',noticeWindowVersion:1,currentWindowVersion:1,noticePriorityVersion:1,currentPriorityVersion:1,handoverState:'NOT_PREPARED',noticeReportRef:null,currentReportRef:null,followUpState:'NONE'});
+ const read=(detail={},patch={})=>ql547ReviewDetailingNotice({...f.args,readNotice:async input=>f.snapshot(input,{detail:{...f.detail,...detail},...patch})});
+ const a=await read();assert.equal(a.state,'CURRENT_BOOKING_NOTICE_REVIEW_ONLY',JSON.stringify(a));assert.equal(a.canSend,false);assert.equal(a.financialWrites,false);assert.equal(a.customerWrites,false);
+ for(const [detail,state] of [[{water:'UNKNOWN'},'SITE_READINESS_REVIEW_REQUIRED'],[{power:'UNAVAILABLE'},'SITE_READINESS_REVIEW_REQUIRED'],[{currentWindowVersion:2},'OBSOLETE_BOOKING_NOTICE_REVIEW'],[{currentPriorityVersion:2},'OBSOLETE_BOOKING_NOTICE_REVIEW'],[{kind:'DEFERRED_FOLLOW_UP',followUpState:'REQUESTED'},'DEFERRED_FOLLOW_UP_REVIEW_ONLY'],[{kind:'PRIVATE_HANDOVER'},'PRIVATE_HANDOVER_NOT_READY'],[{kind:'PRIVATE_HANDOVER',bookingState:'COMPLETE',handoverState:'CURRENT',noticeReportRef:'5'.repeat(64),currentReportRef:'5'.repeat(64)},'PRIVATE_HANDOVER_SOURCE_LINK_REVIEW_ONLY'],[{kind:'PRIVATE_HANDOVER',handoverState:'WITHDRAWN'},'OBSOLETE_HANDOVER_REVIEW'],[{kind:'PRIVATE_HANDOVER',noticeReportRef:'5'.repeat(64),currentReportRef:'6'.repeat(64)},'OBSOLETE_HANDOVER_REVIEW']])assert.equal((await read(detail)).state,state);
+ assert.equal((await read({privateUrl:'unapproved'})).state,'HOLD');assert.equal((await read({},{consent:'OPTED_OUT'})).state,'CONSENT_HOLD');assert.equal((await read({},{sourceApp:'yw'})).state,'HOLD');
+ let saved;const readNotice=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql547ReviewDetailingNotice({...f.args,readNotice})).state,'CURRENT_BOOKING_NOTICE_REVIEW_ONLY');assert.equal((await ql547ReviewDetailingNotice({...f.args,readNotice})).state,'HOLD');
+});
