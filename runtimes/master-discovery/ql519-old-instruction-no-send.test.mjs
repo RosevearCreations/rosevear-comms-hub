@@ -421,3 +421,38 @@ test('QL548 proof changes, workshop progress, shipment, pickup and repair review
  assert.equal((await ql548ReviewWorkshopNotice({...f.args,readNotice})).state,'CURRENT_WORKSHOP_PROGRESS_REVIEW_ONLY');
  assert.equal((await ql548ReviewWorkshopNotice({...f.args,readNotice})).state,'HOLD');
 });
+
+
+import {ql549ReviewFinancialNotice} from './ql549-financial-notice-review.mjs';
+test('QL549 four isolated sources review only approved undisputed reminders and committed financial events',async()=>{
+ for(const app of ['icamp','yw','rosiedazzlers','devilndove']){
+ const f=fixtureNotice546(app,'rosevear.comms.ql549.financial-notice.v1',{kind:'INVOICE_REMINDER',financialRef:'5'.repeat(64),noticeFinancialVersion:1,currentFinancialVersion:1,financialState:'DUE',disputeState:'UNDISPUTED',lineScope:'ALL_LINES_UNDISPUTED',sourceApproved:true,eventRef:null,eventState:'NONE',noticeCustody:'NOT_RECORDED'});
+ const read=(detail={},patch={})=>ql549ReviewFinancialNotice({...f.args,readNotice:async input=>f.snapshot(input,{detail:{...f.detail,...detail},...patch})});
+ const a=await read();assert.equal(a.state,'UNDISPUTED_REMINDER_REVIEW_ONLY',JSON.stringify(a));assert.equal(a.canSend,false);assert.equal(a.financialWrites,false);assert.equal(a.durableDedupVerified,false);
+ const cases=[
+ [{kind:'DEPOSIT_REMINDER'},'UNDISPUTED_REMINDER_REVIEW_ONLY'],
+ [{disputeState:'DISPUTED'},'DISPUTED_FINANCIAL_NOTICE_HOLD'],
+ [{disputeState:'DISPUTED',lineScope:'APPROVED_UNDISPUTED_ONLY'},'DISPUTED_FINANCIAL_NOTICE_HOLD'],
+ [{lineScope:'INCLUDES_DISPUTED'},'DISPUTED_FINANCIAL_NOTICE_HOLD'],
+ [{disputeState:'UNKNOWN'},'FINANCIAL_SOURCE_REVIEW_REQUIRED'],
+ [{sourceApproved:false},'FINANCIAL_SOURCE_REVIEW_REQUIRED'],
+ [{financialState:'PAID'},'NO_CURRENT_BALANCE_REMINDER_REVIEW'],
+ [{currentFinancialVersion:2},'OBSOLETE_FINANCIAL_NOTICE_REVIEW'],
+ [{noticeCustody:'ALREADY_NOTIFIED'},'DUPLICATE_NOTICE_SUPPRESSED_REVIEW'],
+ [{noticeCustody:'IN_FLIGHT'},'NOTICE_CUSTODY_RECONCILIATION_REQUIRED'],
+ [{noticeCustody:'CONFLICT'},'NOTICE_CUSTODY_RECONCILIATION_REQUIRED'],
+ [{noticeCustody:'UNKNOWN'},'NOTICE_CUSTODY_RECONCILIATION_REQUIRED'],
+ [{kind:'PAYMENT_NOTICE',financialState:'PAID'},'COMMITTED_FINANCIAL_EVENT_REQUIRED'],
+ [{kind:'PAYMENT_NOTICE',financialState:'PAID',eventRef:'6'.repeat(64),eventState:'SOURCE_COMMITTED'},'SOURCE_FINANCIAL_EVENT_NOTICE_REVIEW_ONLY'],
+ [{kind:'REFUND_NOTICE',financialState:'REFUND_PENDING',eventRef:'6'.repeat(64),eventState:'SOURCE_COMMITTED'},'FINANCIAL_EVENT_STATUS_CONFLICT'],
+ [{kind:'REFUND_NOTICE',financialState:'REFUNDED',eventRef:'6'.repeat(64),eventState:'SOURCE_COMMITTED'},'SOURCE_FINANCIAL_EVENT_NOTICE_REVIEW_ONLY'],
+ [{kind:'DISPUTE_UPDATE',disputeState:'DISPUTED'},'DISPUTE_STATUS_REVIEW_ONLY']
+ ];for(const [detail,state] of cases)assert.equal((await read(detail)).state,state);
+ assert.equal((await read({cardNumber:'unapproved'})).state,'HOLD');
+ assert.equal((await read({amount:100})).state,'HOLD');
+ assert.equal((await read({},{consent:'OPTED_OUT'})).state,'CONSENT_HOLD');
+ assert.equal((await read({},{transport:'OUTAGE'})).state,'TRANSPORT_HOLD_RECHECK_CURRENT_SOURCE');
+ assert.equal((await read({},{tenantDigest:'0'.repeat(64)})).state,'HOLD');
+ let saved;const readNotice=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql549ReviewFinancialNotice({...f.args,readNotice})).state,'UNDISPUTED_REMINDER_REVIEW_ONLY');assert.equal((await ql549ReviewFinancialNotice({...f.args,readNotice})).state,'HOLD');
+ }
+});
