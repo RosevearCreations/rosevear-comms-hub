@@ -583,3 +583,42 @@ test('QL553 rejects foreign tenant/brand, injected content, forged cost, duplica
  }
  let saved;const readSamples=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql553ReadAnalytics({...f.args,readSamples})).state,'SCOPED_ANALYTICS_REVIEW_ONLY');assert.equal((await ql553ReadAnalytics({...f.args,readSamples})).state,'HOLD');
 });
+
+import {ql554ReviewPreferenceChange,ql554ReviewSendPreference} from './ql554-self-service-preferences.mjs';
+function fixture554(app='icamp'){
+ const f=fixture540(app),customer=key538();
+ const scope={sourceApp:app,tenantDigest:'a'.repeat(64),brandDigest:'b'.repeat(64),subjectDigest:'c'.repeat(64)};
+ const policy={...f.args.policy,...scope,sourcePin:pin538(f.source),sourcePublicKeyPem:pem538(f.source),minimumPreferenceVersion:2,customerIntentPin:pin538(customer),customerIntentPublicKeyPem:pem538(customer)};
+ const intent=(patch={},key=customer)=>packet538({schema:'rosevear.comms.ql554.customer-intent.v1',...scope,intentRef:'4'.repeat(64),expectedVersion:2,channel:'email',choice:'OPT_OUT',quiet:null,issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ const snapshot=(input,patch={})=>packet538({schema:'rosevear.comms.ql554.preference-snapshot.v1',...input,sourceRevision:policy.sourceRevision,preferenceVersion:2,channels:[{channel:'email',choice:'OPT_IN'},{channel:'sms',choice:'UNKNOWN'},{channel:'voice',choice:'OPT_OUT'}],quiet:null,globalUnsubscribe:false,issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},f.source);
+ const request={sourceApp:app,tenantDigest:scope.tenantDigest,subjectDigest:scope.subjectDigest,channel:'email',purpose:'SERVICE',messageId:'message_ql554',messageVersion:1,contentDigest:'d'.repeat(64)};
+ const consentPolicy={sourceApp:app,tenantDigest:scope.tenantDigest,sourceRevision:policy.sourceRevision,sourcePin:policy.sourcePin,policyVersion:'policy_ql554',minimumConsentVersion:2};
+ const consent=(input,patch={})=>packet538({schema:'rosevear.comms.ql536.source-consent-readback.v1',...input,sourceRevision:policy.sourceRevision,policyVersion:consentPolicy.policyVersion,consentVersion:2,decision:'SERVICE_ALLOWED',preferredChannel:'email',suppressed:false,basis:'SOURCE_REVIEWED_EXPRESS_CONSENT',evidenceDigest:'e'.repeat(64),issuedAtMs:now538,expiresAtMs:now538+10000,consentExpiresAtMs:now538+60000,customerDataIncluded:false,authorityTransfer:false,...patch},f.source);
+ const base={scope,policy,readPreferences:async input=>snapshot(input),now:()=>now538};
+ return {base,intent,snapshot,consent,send:{...base,request,consentPolicy,readCurrent:async input=>consent(input),phase:'BEFORE_SEND'},f};
+}
+test('QL554 authenticates exact customer change intent without claiming write, four isolated brands',async()=>{
+ for(const app of ['icamp','yw','devilndove','rosiedazzlers']){
+ const f=fixture554(app);
+ const r=await ql554ReviewPreferenceChange({...f.base,intent:f.intent()});
+ assert.equal(r.state,'SOURCE_CHANGE_REVIEW_ONLY',JSON.stringify(r));assert.equal(r.choice,'OPT_OUT');assert.equal(r.preferenceApplied,false);assert.equal(r.customerWrites,false);
+ for(const patch of [{brandDigest:'0'.repeat(64)},{tenantDigest:'0'.repeat(64)},{subjectDigest:'0'.repeat(64)},{expectedVersion:1},{expiresAtMs:now538-1},{quiet:{timeZone:'Invalid/Zone',startMinute:0,endMinute:1}}]){
+ assert.equal((await ql554ReviewPreferenceChange({...f.base,intent:f.intent(patch)})).state,'HOLD');
+ }
+ assert.equal((await ql554ReviewPreferenceChange({...f.base,intent:f.intent({},f.f.source)})).state,'HOLD');
+ assert.equal((await ql554ReviewPreferenceChange({...f.base,intent:f.intent({choice:'OPT_IN'}),readPreferences:async input=>f.snapshot(input,{globalUnsubscribe:true})})).state,'HOLD');
+ }
+});
+test('QL554 send and retry independently read source preference and consent; opt-out, quiet, stale and foreign evidence veto',async()=>{
+ const f=fixture554();let calls=0;
+ const readPreferences=async input=>f.snapshot(input,{globalUnsubscribe:++calls>1});
+ const first=await ql554ReviewSendPreference({...f.send,readPreferences});assert.equal(first.state,'SOURCE_PREFERENCE_PRECHECK_ONLY',JSON.stringify(first));assert.equal(first.canSend,false);
+ assert.equal((await ql554ReviewSendPreference({...f.send,phase:'RETRY',readPreferences})).reason,'UNSUBSCRIBED_OR_PREFERENCE_UNKNOWN');
+ const hour=new Date(now538).getUTCHours(),minute=hour*60+new Date(now538).getUTCMinutes();
+ assert.equal((await ql554ReviewSendPreference({...f.send,readPreferences:async input=>f.snapshot(input,{quiet:{timeZone:'UTC',startMinute:minute,endMinute:(minute+1)%1440}})})).reason,'QUIET_PERIOD');
+ for(const patch of [{brandDigest:'0'.repeat(64)},{preferenceVersion:1},{challenge:'0'.repeat(64)},{channels:[{channel:'email',choice:'OPT_IN'}]}]){
+ assert.equal((await ql554ReviewSendPreference({...f.send,readPreferences:async input=>f.snapshot(input,patch)})).state,'HOLD');
+ }
+ assert.equal((await ql554ReviewSendPreference({...f.send,readCurrent:async input=>f.consent(input,{suppressed:true})})).reason,'SOURCE_CONSENT_VETO');
+ let saved;const replay=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql554ReviewSendPreference({...f.send,readPreferences:replay})).state,'SOURCE_PREFERENCE_PRECHECK_ONLY');assert.equal((await ql554ReviewSendPreference({...f.send,phase:'RETRY',readPreferences:replay})).state,'HOLD');
+});
