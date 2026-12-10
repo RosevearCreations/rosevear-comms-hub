@@ -456,3 +456,34 @@ test('QL549 four isolated sources review only approved undisputed reminders and 
  let saved;const readNotice=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql549ReviewFinancialNotice({...f.args,readNotice})).state,'UNDISPUTED_REMINDER_REVIEW_ONLY');assert.equal((await ql549ReviewFinancialNotice({...f.args,readNotice})).state,'HOLD');
  }
 });
+
+
+import {ql550ReadSupportQueue} from './ql550-support-queue.mjs';
+function fixture550(app='icamp',role='SUPERVISOR'){
+ const f=fixture540(app),{contactRef,...scope}=f.args.scope;
+ const queueIds=['BOOKING','SERVICE'],grantRef='7'.repeat(64);
+ const grant=packet538({schema:'rosevear.comms.ql550.queue-grant.v1',...scope,role,queueIds,grantRef,permission:'READ_SUPPORT_QUEUE_ONLY',issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false},f.access);
+ const row=(patch={})=>({caseRef:'8'.repeat(64),sourceApp:app,tenantDigest:scope.tenantDigest,queueId:'BOOKING',version:1,state:'OPEN',priority:'NORMAL',openedAtMs:now538-120000,responseDueAtMs:now538-60000,firstResponseAtMs:null,responseEvidenceRef:null,assigneeDigest:scope.operatorDigest,assignedAtMs:now538-100000,assignmentEvidenceRef:'9'.repeat(64),escalationState:'NONE',escalatedAtMs:null,escalationEvidenceRef:null,closedAtMs:null,...patch});
+ const snapshot=(input,patch={})=>{const {grant,...data}=input;return packet538({schema:'rosevear.comms.ql550.queue-snapshot.v1',...data,role,queueIds,grantRef,sourceRevision:f.args.policy.sourceRevision,snapshotVersion:1,cases:[row()],issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},f.source)};
+ return {args:{scope,policy:f.args.policy,grant,now:()=>now538,readQueue:async input=>snapshot(input)},row,snapshot,f};
+}
+test('QL550 role-scoped source-owned deadlines, case age, assignments and escalation review for four businesses',async()=>{
+ for(const app of ['icamp','yw','rosiedazzlers','devilndove']){
+  const f=fixture550(app);
+  const rows=[f.row(),f.row({caseRef:'a'.repeat(64),responseDueAtMs:now538+1000,assigneeDigest:null,assignedAtMs:null,assignmentEvidenceRef:null}),f.row({caseRef:'b'.repeat(64),firstResponseAtMs:now538-30000,responseEvidenceRef:'c'.repeat(64),escalationState:'ESCALATED',escalatedAtMs:now538-20000,escalationEvidenceRef:'d'.repeat(64)}),f.row({caseRef:'e'.repeat(64),state:'CLOSED',closedAtMs:now538-1000})];
+  const r=await ql550ReadSupportQueue({...f.args,readQueue:async input=>f.snapshot(input,{cases:rows})});
+  assert.equal(r.state,'ROLE_SCOPED_SUPPORT_QUEUE_REVIEW_ONLY',JSON.stringify(r));assert.deepEqual(r.counts,{visible:4,open:3,overdue:1,unassigned:1,escalationReview:2,respondedLate:1,closedWithoutResponse:1});assert.equal(r.cases[0].ageSeconds,120);assert.equal(r.canSend,false);assert.equal(r.canAssign,false);assert.equal(r.canEscalate,false);assert.equal(r.completeQueueVerified,false);
+ }
+});
+test('QL550 exact agent assignment, auditor redaction and cross-tenant/queue rejection',async()=>{
+ const agent=fixture550('yw','AGENT'),auditor=fixture550('yw','AUDITOR');
+ const a=await ql550ReadSupportQueue(agent.args);assert.equal(a.state,'ROLE_SCOPED_SUPPORT_QUEUE_REVIEW_ONLY',JSON.stringify(a));
+ const r=await ql550ReadSupportQueue(auditor.args);assert.equal(r.cases[0].assigneeDigest,null);
+ for(const patch of [{assigneeDigest:'0'.repeat(64)},{queueId:'FINANCE'},{tenantDigest:'0'.repeat(64)},{sourceApp:'icamp'},{responseEvidenceRef:'0'.repeat(64)},{closedAtMs:now538-1},{customerName:'not allowed'}]){
+  const x=await ql550ReadSupportQueue({...agent.args,readQueue:async input=>agent.snapshot(input,{cases:[agent.row(patch)]})});assert.equal(x.state,'HOLD');assert.deepEqual(x.cases,[]);
+ }
+ for(const patch of [{role:'SUPERVISOR'},{queueIds:['FINANCE']},{challenge:'0'.repeat(64)},{expiresAtMs:now538-1},{cases:[agent.row(),agent.row()]}]){
+  assert.equal((await ql550ReadSupportQueue({...agent.args,readQueue:async input=>agent.snapshot(input,patch)})).state,'HOLD');
+ }
+ let saved;const readQueue=async input=>saved??(saved=agent.snapshot(input));assert.equal((await ql550ReadSupportQueue({...agent.args,readQueue})).state,'ROLE_SCOPED_SUPPORT_QUEUE_REVIEW_ONLY');assert.equal((await ql550ReadSupportQueue({...agent.args,readQueue})).state,'HOLD');
+});
