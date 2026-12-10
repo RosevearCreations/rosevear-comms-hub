@@ -523,3 +523,35 @@ test('QL551 rejects revoked, expired, stale, unsupported, mismatched, foreign an
  let saved;assert.equal((await ql551ReviewEvidence({...f.args,readReference:async input=>saved??(saved=f.source(input))})).state,'HOLD');
  const hub=fixture551('rosevear-ai-hub');assert.equal((await ql551ReviewEvidence({...hub.args,scope:{...hub.args.scope,tenantDigest:'a'.repeat(64)}})).state,'HOLD');
 });
+
+
+import {ql552ReviewIncidents} from './ql552-incident-notification-review.mjs';
+function fixture552(app='rosevear-ai-hub'){
+ const f=fixture540(),delivery=key538(),ack=key538(),central=key538();
+ const scope={sourceApp:app,operatorDigest:'c'.repeat(64),internalScopeRef:'d'.repeat(64)};
+ const policy={...f.args.policy,sourceApp:app,internalScopeRef:scope.internalScopeRef,centralAuthority:'ai-data-platform',deliveryPin:pin538(delivery),deliveryPublicKeyPem:pem538(delivery),ackPin:pin538(ack),ackPublicKeyPem:pem538(ack),centralPin:pin538(central),centralPublicKeyPem:pem538(central)};
+ const grantRef='4'.repeat(64),grant=packet538({schema:'rosevear.comms.ql552.incident-grant.v1',...scope,grantRef,permission:'REVIEW_INTERNAL_INCIDENTS_ONLY',issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false},f.access);
+ const episodeRef='1'.repeat(64),componentRef='2'.repeat(64),incidentRef=dig538(['QL552',app,scope.internalScopeRef,componentRef,episodeRef]);
+ const row=(patch={})=>({incidentRef,episodeRef,componentRef,category:'DEVICE',severity:'HIGH',version:1,openedAtMs:now538-60000,observedAtMs:now538-100,observationDigest:'3'.repeat(64),condition:'OUTAGE_OBSERVED',ackDueAtMs:now538+1000,notificationDigest:'5'.repeat(64),notificationCustody:'NONE',deliveryReceipt:null,ackReceipt:null,recoveryReceipt:null,escalationCustody:'NONE',...patch});
+ const makeReceipt=(kind,patch={},key=kind==='RECIPIENT_DELIVERED'?delivery:kind==='AUTHENTICATED_OPERATOR_ACK'?ack:central)=>packet538({schema:'rosevear.comms.ql552.incident-receipt.v1',...scope,incidentRef,episodeRef,version:1,...(kind==='CENTRAL_RECOVERY_CONFIRMED'?{observationDigest:row().observationDigest}:{notificationDigest:row().notificationDigest}),receiptRef:(kind==='RECIPIENT_DELIVERED'?'6':kind==='AUTHENTICATED_OPERATOR_ACK'?'7':'8').repeat(64),kind,occurredAtMs:now538-20,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ const snapshot=(input,patch={})=>{const {grant,...data}=input;return packet538({schema:'rosevear.comms.ql552.incident-snapshot.v1',...data,grantRef,sourceRevision:policy.sourceRevision,incidents:[row()],issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},f.source)};
+ return {args:{scope,policy,grant,readIncidents:async input=>snapshot(input),now:()=>now538},row,makeReceipt,snapshot,f};
+}
+test('QL552 separates outage, recipient delivery, operator acknowledgment, escalation and central recovery across three Masters',async()=>{
+ for(const app of ['ai-data-platform','rosevear-ai-hub','rosevear-comms-hub']){
+ const f=fixture552(app),del=f.makeReceipt('RECIPIENT_DELIVERED'),ack=f.makeReceipt('AUTHENTICATED_OPERATOR_ACK'),rec=f.makeReceipt('CENTRAL_RECOVERY_CONFIRMED');
+ const read=patch=>ql552ReviewIncidents({...f.args,readIncidents:async input=>f.snapshot(input,{incidents:[f.row(patch)]})});
+ const first=await read({});assert.equal(first.state,'INTERNAL_INCIDENT_REVIEW_ONLY',JSON.stringify(first));assert.equal(first.incidents[0].state,'NOTIFICATION_REVIEW_REQUIRED');assert.equal(first.canSend,false);
+ for(const [patch,state] of [[{notificationCustody:'PENDING'},'PENDING_NOTIFICATION_REVIEW'],[{notificationCustody:'DELIVERED',deliveryReceipt:del},'DELIVERED_AWAITING_OPERATOR_ACK'],[{ackDueAtMs:now538-1},'ACK_OVERDUE_ESCALATION_REVIEW'],[{ackDueAtMs:now538-1,escalationCustody:'PENDING'},'ESCALATION_ALREADY_IN_CUSTODY_REVIEW'],[{notificationCustody:'DELIVERED',deliveryReceipt:del,ackReceipt:ack},'OPERATOR_ACKNOWLEDGED_INCIDENT_OPEN'],[{condition:'RECOVERY_OBSERVED'},'CENTRAL_RECOVERY_CONFIRMATION_REQUIRED'],[{condition:'RECOVERY_OBSERVED',recoveryReceipt:rec},'CENTRAL_RECOVERY_CLAIM_REVIEW_ONLY'],[{condition:'UNKNOWN'},'FRESH_OBSERVATION_REQUIRED']]){
+ const r=await read(patch);assert.equal(r.incidents[0].state,state,JSON.stringify(r));assert.equal(r.canCloseIncident,false);assert.equal(r.fieldCertified,false);
+ }
+ const duplicate=await ql552ReviewIncidents({...f.args,readIncidents:async input=>f.snapshot(input,{incidents:[f.row(),f.row()]})});assert.equal(duplicate.counts.duplicatesCollapsed,1);assert.equal(duplicate.incidents.length,1);assert.equal(duplicate.incidents[0].notificationReviewKey,first.incidents[0].notificationReviewKey);
+ }
+});
+test('QL552 rejects foreign scope, conflicting repeated episode, wrong receipt authority, replay and recovery mismatch',async()=>{
+ const f=fixture552(),del=f.makeReceipt('RECIPIENT_DELIVERED');
+ for(const patch of [{incidents:[f.row(),f.row({version:2})]},{incidents:[f.row({notificationCustody:'DELIVERED'})]},{incidents:[f.row({ackReceipt:f.makeReceipt('AUTHENTICATED_OPERATOR_ACK')})]},{incidents:[f.row({notificationCustody:'DELIVERED',deliveryReceipt:del,ackReceipt:f.makeReceipt('AUTHENTICATED_OPERATOR_ACK',{},f.f.source)})]},{incidents:[f.row({condition:'RECOVERY_OBSERVED',recoveryReceipt:f.makeReceipt('CENTRAL_RECOVERY_CONFIRMED',{observationDigest:'0'.repeat(64)})})]},{operatorDigest:'0'.repeat(64)},{challenge:'0'.repeat(64)},{expiresAtMs:now538-1}]){
+ const r=await ql552ReviewIncidents({...f.args,readIncidents:async input=>f.snapshot(input,patch)});assert.equal(r.state,'HOLD',JSON.stringify(r));assert.deepEqual(r.incidents,[]);
+ }
+ let saved;const readIncidents=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql552ReviewIncidents({...f.args,readIncidents})).state,'INTERNAL_INCIDENT_REVIEW_ONLY');assert.equal((await ql552ReviewIncidents({...f.args,readIncidents})).state,'HOLD');
+});
