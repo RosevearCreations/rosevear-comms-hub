@@ -689,3 +689,35 @@ test('QL556 denies stale or unapproved backup, foreign scope, receipt conflict, 
  assert.equal((await ql556ReviewContinuity({...f.args,reviewPlan:async input=>f.review(input,{planDigest:'0'.repeat(64)})})).state,'HOLD');
  let saved;const readCommitted=async input=>saved??(saved=f.ledger(input));assert.equal((await ql556ReviewContinuity({...f.args,readCommitted})).state,'CONTINUITY_PLAN_REVIEW_ONLY');assert.equal((await ql556ReviewContinuity({...f.args,readCommitted})).state,'HOLD');
 });
+
+import {QL557_APPS,ql557RequiredChecks,ql557ReviewAcceptance} from './ql557-seven-app-acceptance.mjs';
+function fixture557(){
+ const scope={campaignRef:'a'.repeat(64),testScopeDigest:'b'.repeat(64)},access=key538(),witness=key538(),sources=Object.fromEntries(QL557_APPS.map(a=>[a,key538()]));
+ const policy={...scope,maximumEvidenceAgeMs:3600000,accessPin:pin538(access),accessPublicKeyPem:pem538(access),witnessPin:pin538(witness),witnessPublicKeyPem:pem538(witness),apps:Object.fromEntries(QL557_APPS.map((a,i)=>[a,{revision:String(i+1).repeat(40),sourcePin:pin538(sources[a]),sourcePublicKeyPem:pem538(sources[a])}]))};
+ const mode='CONTROLLED_OPERATIONAL_EVIDENCE_REVIEW';
+ const grant=packet538({schema:'rosevear.comms.ql557.campaign-grant.v1',...scope,mode,issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false},access);
+ const checks=app=>ql557RequiredChecks(app).map(kind=>({kind,result:'PASS',artifactDigest:hash538('sha256').update(app+':'+kind).digest('hex'),observedAtMs:now538-100,measurement:kind==='RECOVERY_RTO_RPO'?{rtoMs:1200,rpoMs:0}:null}));
+ const evidence=(input,patch={},key=sources[input.app])=>packet538({schema:'rosevear.comms.ql557.app-evidence.v1',...input,deployedRevision:policy.apps[input.app].revision,checks:checks(input.app),issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ const review=(input,patch={},key=witness)=>{const {evidence,...data}=input;return packet538({schema:'rosevear.comms.ql557.independent-review.v1',...data,decision:'ORIGINAL_ARTIFACTS_REVIEWED',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key)};
+ return {args:{scope,policy,authorization:grant,readEvidence:async input=>evidence(input),reviewEvidence:async input=>review(input),now:()=>now538},checks,evidence,review,sources};
+}
+test('QL557 seven distinct signed evidence and independent review assertions never certify live acceptance or authorize operations',async()=>{
+ const f=fixture557(),r=await ql557ReviewAcceptance(f.args);
+ assert.equal(r.state,'SEVEN_APP_SIGNED_ASSERTIONS_REVIEW_ONLY',JSON.stringify(r));assert.equal(r.completeApplications,7);assert.equal(r.reviewedApplications,7);assert.equal(r.missingOrFailedChecks,0);assert.equal(r.fieldCertified,false);assert.equal(r.canCloseMasterTracker,false);assert.equal(r.canSend,false);assert.equal(r.canRestore,false);assert.equal(r.canActivate,false);
+ const incomplete=await ql557ReviewAcceptance({...f.args,readEvidence:async input=>input.app==='icamp'?f.evidence(input,{checks:f.checks(input.app).slice(1)}):f.evidence(input)});
+ assert.equal(incomplete.state,'SEVEN_APP_EVIDENCE_INCOMPLETE');assert.equal(incomplete.completeApplications,6);assert.equal(incomplete.missingOrFailedChecks,1);
+ const failed=await ql557ReviewAcceptance({...f.args,readEvidence:async input=>input.app==='yw'?f.evidence(input,{checks:f.checks(input.app).map((c,i)=>i===0?{...c,result:'FAIL'}:c)}):f.evidence(input)});
+ assert.equal(failed.completeApplications,6);assert.equal(failed.applications.find(a=>a.app==='yw').checks[0].result,'FAIL');
+});
+test('QL557 rejects wrong revision, foreign campaign, reused evidence, invalid witness, stale data and cross-app artifact duplication',async()=>{
+ const f=fixture557();
+ for(const patch of [{deployedRevision:'0'.repeat(40)},{campaignRef:'0'.repeat(64)},{challenge:'0'.repeat(64)},{customerDataIncluded:true},{checks:[{...f.checks('icamp')[0],body:'private'}]},{checks:f.checks('icamp').map(c=>({...c,observedAtMs:now538-3600001}))}]){
+ const r=await ql557ReviewAcceptance({...f.args,readEvidence:async input=>input.app==='icamp'?f.evidence(input,patch):f.evidence(input)});
+ assert.equal(r.completeApplications,6);assert.equal(r.applications.find(a=>a.app==='icamp').state,'EVIDENCE_UNVERIFIED');
+ }
+ const forged=await ql557ReviewAcceptance({...f.args,reviewEvidence:async input=>input.app==='icamp'?f.review(input,{},f.sources.icamp):f.review(input)});assert.equal(forged.completeApplications,6);
+ const reused=await ql557ReviewAcceptance({...f.args,readEvidence:async input=>input.app==='yw'?f.evidence(input,{checks:f.checks('yw').map((c,i)=>i===0?{...c,artifactDigest:f.checks('icamp')[0].artifactDigest}:c)}):f.evidence(input)});assert.equal(reused.reason,'CROSS_APP_ARTIFACT_REUSE_DENIED');
+ const bad=await ql557ReviewAcceptance({...f.args,policy:{...f.args.policy,apps:{...f.args.policy.apps,yw:f.args.policy.apps.icamp}}});assert.equal(bad.state,'HOLD');
+ const saved=new Map();const readEvidence=async input=>{if(!saved.has(input.app))saved.set(input.app,f.evidence(input));return saved.get(input.app)};
+ assert.equal((await ql557ReviewAcceptance({...f.args,readEvidence})).completeApplications,7);assert.equal((await ql557ReviewAcceptance({...f.args,readEvidence})).completeApplications,0);
+});
