@@ -24,7 +24,7 @@ export function ql559SummarizeLocalInventory({expectedMain,baseline,windows,obse
  const receiver=count(windows.receiverListenerCount);
  const processMatch=servicePid===null?null:windows.processExists===true&&baseline.serviceProcessId===servicePid&&baseline.serviceQueryState==='RUNNING';
  const blockers=['INDEPENDENT_ORIGINAL_HOST_AND_PROCESS_IDENTITY_REQUIRED','PRIVATE_DEPLOYMENT_IDENTITY_UNVERIFIED','PROVIDER_DELIVERY_NOT_OBSERVED'];
- if(state==='UNKNOWN'||state==='NOT_INSTALLED')blockers.push('SERVICE_STATE_NOT_ESTABLISHED_RUNNING');
+ if(state!=='Running')blockers.push('SERVICE_STATE_NOT_ESTABLISHED_RUNNING');
  if(!repo||source!==expectedMain)blockers.push('LOCAL_MAIN_SOURCE_NOT_EXACT_CLEAN_EXPECTED');
  if(state==='Running'&&processMatch!==true)blockers.push('RUNNING_SERVICE_PROCESS_NOT_CORROBORATED');
  if(receiver===null||receiver>0)blockers.push('RECEIVER_LISTENER_UNKNOWN_OR_PRESENT');
