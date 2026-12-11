@@ -721,3 +721,30 @@ test('QL557 rejects wrong revision, foreign campaign, reused evidence, invalid w
  const saved=new Map();const readEvidence=async input=>{if(!saved.has(input.app))saved.set(input.app,f.evidence(input));return saved.get(input.app)};
  assert.equal((await ql557ReviewAcceptance({...f.args,readEvidence})).completeApplications,7);assert.equal((await ql557ReviewAcceptance({...f.args,readEvidence})).completeApplications,0);
 });
+
+import {ql559SummarizeLocalInventory} from './ql559-runtime-inventory.mjs';
+function fixture559(){
+ const expectedMain='a'.repeat(40),baseline={originalHostNameMatched:true,inspectionSource:'ORIGINAL_WINDOWS_CANDIDATE_READ_ONLY',localSourceCommit:expectedMain,repositoryOriginRecognized:true,mainBranchObserved:true,localRepositoryClean:true,serviceProcessId:123,serviceQueryState:'RUNNING',localSourceBranch:'private-branch'};
+ const windows={schema:'rosevear.comms.ql559.local-service.v1',serviceState:'Running',servicePid:123,serviceStartMode:'Manual',serviceAccountMatchesPlan:true,processExists:true,receiverListenerCount:0,legacyStartupTaskState:'Disabled',commandLine:'private-token'};
+ return {expectedMain,baseline,windows,observedAtMs:now538};
+}
+test('QL559 distinguishes observed local service/PID/source from deployed identity and never emits private config',()=>{
+ const f=fixture559(),r=ql559SummarizeLocalInventory(f);
+ assert.equal(r.state,'LOCAL_OBSERVATION_ONLY');assert.equal(r.localSourceMatchesExpected,true);assert.equal(r.runningProcessCorroborated,true);assert.equal(r.receiverListenerCount,0);assert.equal(r.receiverOffIndependentlyVerified,false);assert.equal(r.privateDeploymentVerified,false);assert.equal(r.fieldCertified,false);assert.equal(r.sourceToRunningImageVerified,false);assert.equal(r.serviceChanged,false);assert.equal(r.networkRequests,0);
+ assert.equal(JSON.stringify(r).includes('private-token'),false);assert.equal(JSON.stringify(r).includes('private-branch'),false);
+});
+test('QL559 preserves unknown/missing service and listener uncertainty; mismatched source and PID never pass',()=>{
+ const f=fixture559();
+ for(const patch of [{baseline:null},{expectedMain:'invalid'},{windows:null},{observedAtMs:0}])assert.equal(ql559SummarizeLocalInventory({...f,...patch}).state,'ORIGINAL_RUNTIME_NOT_OBSERVED');
+ const r=ql559SummarizeLocalInventory({...f,baseline:{...f.baseline,localRepositoryClean:false},windows:{...f.windows,servicePid:456,receiverListenerCount:null}});
+ assert.equal(r.runningProcessCorroborated,false);assert.equal(r.localSourceMatchesExpected,false);assert.equal(r.receiverListenerCount,null);assert.ok(r.blockers.includes('RECEIVER_LISTENER_UNKNOWN_OR_PRESENT'));
+ for(const serviceState of ['Stopped','NOT_INSTALLED','UNKNOWN'])assert.ok(ql559SummarizeLocalInventory({...f,windows:{...f.windows,serviceState}}).blockers.includes('SERVICE_STATE_NOT_ESTABLISHED_RUNNING'));
+});
+test('QL559 CLI status and forbidden commands do not inspect or activate runtime',async()=>{
+ const {spawnSync}=await import('node:child_process');const {fileURLToPath}=await import('node:url');
+ const path=fileURLToPath(new URL('./ql559-runtime-inventory.mjs',import.meta.url));
+ for(const args of [['--status'],['--start'],['--inspect','bad']]){
+ const r=spawnSync(process.execPath,[path,...args],{encoding:'utf8',timeout:5000});
+ const out=JSON.parse(r.stdout);assert.equal(out.state,'ORIGINAL_RUNTIME_NOT_OBSERVED');assert.equal(out.networkRequests,0);assert.equal(out.serviceChanged,false);assert.equal(out.fieldCertified,false);assert.equal(r.status,args[0]==='--status'?0:2);
+ }
+});
