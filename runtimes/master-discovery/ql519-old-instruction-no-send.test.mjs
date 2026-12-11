@@ -622,3 +622,34 @@ test('QL554 send and retry independently read source preference and consent; opt
  assert.equal((await ql554ReviewSendPreference({...f.send,readCurrent:async input=>f.consent(input,{suppressed:true})})).reason,'SOURCE_CONSENT_VETO');
  let saved;const replay=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql554ReviewSendPreference({...f.send,readPreferences:replay})).state,'SOURCE_PREFERENCE_PRECHECK_ONLY');assert.equal((await ql554ReviewSendPreference({...f.send,phase:'RETRY',readPreferences:replay})).state,'HOLD');
 });
+
+import {ql555ReviewLocalizedDraft} from './ql555-localized-accessible-draft.mjs';
+function fixture555(app='icamp',locale='en-CA'){
+ const f=fixture554(app),reviewer=key538(),scope={...f.base.scope,operatorDigest:'e'.repeat(64)};
+ const policy={...f.base.policy,...scope,brandName:({icamp:'Camp Rosevear',yw:'Rosevear Landscaping',devilndove:'Devil n Dove',rosiedazzlers:'Rosie Dazzlers'})[app],accessPin:pin538(f.f.access),accessPublicKeyPem:pem538(f.f.access),reviewPin:pin538(reviewer),reviewPublicKeyPem:pem538(reviewer)};
+ const grantRef='4'.repeat(64),request={recordRef:'5'.repeat(64),recordVersion:2,channel:'email',locale};
+ const grant=packet538({schema:'rosevear.comms.ql555.grant.v1',...scope,grantRef,permission:'REVIEW_LOCALIZED_DRAFT_ONLY',issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false},f.f.access);
+ const facts=(input,patch={})=>{const {grant,...data}=input;return packet538({schema:'rosevear.comms.ql555.source-facts.v1',...data,grantRef,sourceRevision:policy.sourceRevision,kind:'BOOKING',status:'CONFIRMED',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},f.f.source)};
+ const review=(input,patch={},key=reviewer)=>packet538({schema:'rosevear.comms.ql555.human-review.v1',...scope,challenge:input.challenge,draftDigest:input.draftDigest,decision:'APPROVE_DRAFT',languageReviewed:true,plainLanguageReviewed:true,accessibilityReviewed:true,issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ return {args:{scope,policy,grant,request,readFacts:async input=>facts(input),reviewDraft:async input=>review(input),preference:f.send,now:()=>now538},facts,review,f};
+}
+test('QL555 localizes fixed source facts for four isolated brands in English and French; exact draft consent and human review required',async()=>{
+ for(const app of ['icamp','yw','devilndove','rosiedazzlers'])for(const locale of ['en-CA','fr-CA']){
+ const f=fixture555(app,locale);let bound;
+ const r=await ql555ReviewLocalizedDraft({...f.args,preference:{...f.f.send,readCurrent:async input=>{bound=input.contentDigest;return f.f.consent(input)}}});
+ assert.equal(r.state,'HUMAN_REVIEWED_LOCALIZED_DRAFT_ONLY',JSON.stringify(r));assert.equal(r.draft.language,locale);assert.equal(r.draft.format,'text/plain');assert.equal(r.draft.brandName,f.args.policy.brandName);assert.ok(r.draft.text.includes(locale==='en-CA'?'Confirmed':'Confirmation reçue'));assert.equal(bound,r.draftDigest);assert.equal(r.canSend,false);assert.equal(r.fieldCertified,false);
+ }
+});
+test('QL555 denies unsupported locale, foreign source, altered facts, stale review, missing accessibility and suppression',async()=>{
+ const f=fixture555();
+ for(const patch of [{brandDigest:'0'.repeat(64)},{recordVersion:1},{locale:'fr-CA'},{status:'PAID'},{challenge:'0'.repeat(64)},{text:'injected'}]){
+ assert.equal((await ql555ReviewLocalizedDraft({...f.args,readFacts:async input=>f.facts(input,patch)})).state,'HOLD');
+ }
+ for(const patch of [{draftDigest:'0'.repeat(64)},{accessibilityReviewed:false},{languageReviewed:false},{plainLanguageReviewed:false},{expiresAtMs:now538-1},{decision:'REJECT_DRAFT'}]){
+ assert.equal((await ql555ReviewLocalizedDraft({...f.args,reviewDraft:async input=>f.review(input,patch)})).state,'HOLD');
+ }
+ assert.equal((await ql555ReviewLocalizedDraft({...f.args,request:{...f.args.request,locale:'es-MX'}})).state,'HOLD');
+ assert.equal((await ql555ReviewLocalizedDraft({...f.args,reviewDraft:async input=>f.review(input,{},f.f.f.source)})).state,'HOLD');
+ assert.equal((await ql555ReviewLocalizedDraft({...f.args,preference:{...f.f.send,readPreferences:async input=>f.f.snapshot(input,{globalUnsubscribe:true})}})).state,'HOLD');
+ let saved;const readFacts=async input=>saved??(saved=f.facts(input));assert.equal((await ql555ReviewLocalizedDraft({...f.args,readFacts})).state,'HUMAN_REVIEWED_LOCALIZED_DRAFT_ONLY');assert.equal((await ql555ReviewLocalizedDraft({...f.args,readFacts})).state,'HOLD');
+});
