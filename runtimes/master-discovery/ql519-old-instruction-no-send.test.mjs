@@ -653,3 +653,39 @@ test('QL555 denies unsupported locale, foreign source, altered facts, stale revi
  assert.equal((await ql555ReviewLocalizedDraft({...f.args,preference:{...f.f.send,readPreferences:async input=>f.f.snapshot(input,{globalUnsubscribe:true})}})).state,'HOLD');
  let saved;const readFacts=async input=>saved??(saved=f.facts(input));assert.equal((await ql555ReviewLocalizedDraft({...f.args,readFacts})).state,'HUMAN_REVIEWED_LOCALIZED_DRAFT_ONLY');assert.equal((await ql555ReviewLocalizedDraft({...f.args,readFacts})).state,'HOLD');
 });
+
+import {ql556ReviewContinuity} from './ql556-continuity-reconciliation.mjs';
+function fixture556(app='icamp'){
+ const scope={sourceApp:app,tenantDigest:'a'.repeat(64),brandDigest:'b'.repeat(64),queueDigest:'c'.repeat(64)};
+ const keys=Object.fromEntries(['access','backup','ledger','witness'].map(k=>[k,key538()]));
+ const policy={...scope,sourceRevision:'a'.repeat(40),maximumBackupAgeMs:3600000,...Object.fromEntries(Object.entries(keys).flatMap(([k,v])=>[[k+'Pin',pin538(v)],[k+'PublicKeyPem',pem538(v)]]))};
+ const row=(n,patch={})=>({eventRef:String(n).repeat(64),version:1,contentDigest:'d'.repeat(64),idempotencyDigest:String(n+4).repeat(64),state:'UNSENT',receiptDigest:null,sequence:n,...patch});
+ const rows=[row(1,{state:'DELIVERED',receiptDigest:'e'.repeat(64)}),row(2),row(3,{state:'IN_FLIGHT'})];
+ const backup=(patch={})=>packet538({schema:'rosevear.comms.ql556.backup.v1',...scope,backupRef:'f'.repeat(64),sourceRevision:policy.sourceRevision,capturedAtMs:now538-60000,checkpoint:3,rows,customerDataIncluded:false,authorityTransfer:false,...patch},keys.backup);
+ const digest=p=>hash538('sha256').update(canonical538(p)).digest('hex');
+ const grant=(b,patch={})=>packet538({schema:'rosevear.comms.ql556.drill-grant.v1',...scope,drillRef:'4'.repeat(64),mode:'ISOLATED_READ_ONLY_DRILL',backupDigest:digest(b),issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},keys.access);
+ const ledger=(input,patch={})=>packet538({schema:'rosevear.comms.ql556.committed-ledger.v1',...input,sourceRevision:policy.sourceRevision,checkpoint:4,coverage:'COMPLETE_SCOPED_LEDGER',rows:[rows[0],rows[1],rows[2],row(4,{state:'CANCELLED'})],issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},keys.ledger);
+ const review=(input,patch={},key=keys.witness)=>{const {plan,...data}=input;return packet538({schema:'rosevear.comms.ql556.plan-review.v1',...data,mode:'ISOLATED_READ_ONLY_DRILL',decision:'REVIEWED_PLAN_ONLY',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key)};
+ const b=backup();return {args:{scope,policy,authorization:grant(b),backup:b,readCommitted:async input=>ledger(input),reviewPlan:async input=>review(input),now:()=>now538},row,rows,backup,grant,ledger,review,keys};
+}
+test('QL556 reconciles independently signed backup and receipt snapshots in four scoped brands without dispatch or false RTO/RPO',async()=>{
+ for(const app of ['icamp','yw','devilndove','rosiedazzlers']){
+ const f=fixture556(app),r=await ql556ReviewContinuity(f.args);
+ assert.equal(r.state,'CONTINUITY_PLAN_REVIEW_ONLY',JSON.stringify(r));assert.deepEqual(r.plan.map(x=>x.action),['PRESERVE_RECEIPT_NO_RESEND','REVIEW_UNSENT_NO_DISPATCH','HOLD_UNCERTAIN_PROVIDER_STATE','SUPPRESS_CANCELLED']);
+ assert.equal(r.checkpointGap,1);assert.equal(r.unresolved,1);assert.equal(r.canSend,false);assert.equal(r.canRestore,false);assert.equal(r.canReplay,false);assert.equal(r.actualRtoMs,null);assert.equal(r.actualRpoMs,null);
+ const missing=await ql556ReviewContinuity({...f.args,readCommitted:async input=>f.ledger(input,{rows:[f.rows[0]]})});assert.equal(missing.plan[1].action,'HOLD_MISSING_COMMITTED_READBACK');
+ const delivered=await ql556ReviewContinuity({...f.args,readCommitted:async input=>f.ledger(input,{rows:[f.rows[0],f.row(2,{state:'DELIVERED',receiptDigest:'9'.repeat(64)}),f.rows[2]]})});assert.equal(delivered.plan[1].action,'PRESERVE_RECEIPT_NO_RESEND');
+ }
+});
+test('QL556 denies stale or unapproved backup, foreign scope, receipt conflict, incomplete ledger, replay and forged witness',async()=>{
+ const f=fixture556();
+ for(const patch of [{tenantDigest:'0'.repeat(64)},{capturedAtMs:now538-3600001},{rows:[f.rows[0],f.rows[0]]},{rows:[{...f.rows[0],body:'private'}]}]){
+ const b=f.backup(patch);assert.equal((await ql556ReviewContinuity({...f.args,backup:b,authorization:f.grant(b)})).state,'HOLD');
+ }
+ for(const patch of [{brandDigest:'0'.repeat(64)},{coverage:'PARTIAL'},{checkpoint:2},{challenge:'0'.repeat(64)},{rows:[f.row(1,{state:'DELIVERED',receiptDigest:'9'.repeat(64)})]},{rows:[f.row(4,{idempotencyDigest:f.rows[1].idempotencyDigest})]},{rows:[f.row(4,{state:'DELIVERED',receiptDigest:f.rows[0].receiptDigest})]}]){
+ assert.equal((await ql556ReviewContinuity({...f.args,readCommitted:async input=>f.ledger(input,patch)})).state,'HOLD',JSON.stringify(patch));
+ }
+ assert.equal((await ql556ReviewContinuity({...f.args,reviewPlan:async input=>f.review(input,{},f.keys.ledger)})).state,'HOLD');
+ assert.equal((await ql556ReviewContinuity({...f.args,reviewPlan:async input=>f.review(input,{planDigest:'0'.repeat(64)})})).state,'HOLD');
+ let saved;const readCommitted=async input=>saved??(saved=f.ledger(input));assert.equal((await ql556ReviewContinuity({...f.args,readCommitted})).state,'CONTINUITY_PLAN_REVIEW_ONLY');assert.equal((await ql556ReviewContinuity({...f.args,readCommitted})).state,'HOLD');
+});
