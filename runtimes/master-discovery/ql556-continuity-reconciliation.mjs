@@ -40,6 +40,8 @@ function validRows(rows,checkpoint){
 }
 function reconcile(b,l){
  const before=new Map(b.rows.map(r=>[r.eventRef,r])),after=new Map(l.rows.map(r=>[r.eventRef,r]));
+ const priorKeys=new Map(b.rows.map(r=>[r.idempotencyDigest,r.eventRef])),priorReceipts=new Map(b.rows.filter(r=>r.receiptDigest!==null).map(r=>[r.receiptDigest,r.eventRef]));
+ for(const r of l.rows)if((priorKeys.has(r.idempotencyDigest)&&priorKeys.get(r.idempotencyDigest)!==r.eventRef)||(r.receiptDigest!==null&&priorReceipts.has(r.receiptDigest)&&priorReceipts.get(r.receiptDigest)!==r.eventRef))throw Error('CROSS_EVENT_RECEIPT_OR_KEY_CONFLICT');
  const plan=[];
  for(const old of b.rows){
   const current=after.get(old.eventRef);
