@@ -555,3 +555,31 @@ test('QL552 rejects foreign scope, conflicting repeated episode, wrong receipt a
  }
  let saved;const readIncidents=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql552ReviewIncidents({...f.args,readIncidents})).state,'INTERNAL_INCIDENT_REVIEW_ONLY');assert.equal((await ql552ReviewIncidents({...f.args,readIncidents})).state,'HOLD');
 });
+
+import {ql553ReadAnalytics} from './ql553-communications-analytics.mjs';
+function fixture553(app='icamp'){
+ const f=fixture540(app),cost=key538();
+ const scope={sourceApp:app,tenantDigest:'a'.repeat(64),brandDigest:'b'.repeat(64),operatorDigest:'c'.repeat(64)};
+ const policy={...f.args.policy,...scope,costPin:pin538(cost),costPublicKeyPem:pem538(cost)};
+ const grantRef='4'.repeat(64),fromMs=now538-60000,toMs=now538;
+ const grant=packet538({schema:'rosevear.comms.ql553.analytics-grant.v1',...scope,grantRef,permission:'REVIEW_COMMUNICATIONS_ANALYTICS_ONLY',issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false},f.access);
+ const makeCost=(patch={},key=cost)=>packet538({schema:'rosevear.comms.ql553.approved-cost.v1',sourceApp:app,tenantDigest:scope.tenantDigest,brandDigest:scope.brandDigest,attemptRef:'1'.repeat(64),providerRef:'2'.repeat(64),chargeRef:'3'.repeat(64),currency:'CAD',minorUnits:5,approval:'APPROVED_ATTRIBUTION',occurredAtMs:now538-1,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ const row=(patch={})=>({attemptRef:'1'.repeat(64),providerRef:'2'.repeat(64),channel:'SMS',occurredAtMs:now538-100,status:'DELIVERED',latencyMs:75,cost:makeCost(),...patch});
+ const snapshot=(input,patch={})=>{const {grant,...data}=input;return packet538({schema:'rosevear.comms.ql553.analytics-snapshot.v1',...data,grantRef,sourceRevision:policy.sourceRevision,coverage:'PARTIAL',samples:[row()],issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},f.source)};
+ return {args:{scope,policy,grant,fromMs,toMs,readSamples:async input=>snapshot(input),now:()=>now538},row,makeCost,snapshot,f};
+}
+test('QL553 aggregates four isolated brand/tenant scopes, deduplicates attempts, labels missing costs and separates currency',async()=>{
+ for(const app of ['icamp','yw','rosiedazzlers','devilndove']){
+ const f=fixture553(app),a=f.row(),b=f.row({attemptRef:'5'.repeat(64),status:'FAILED',latencyMs:null,cost:null}),c=f.row({attemptRef:'6'.repeat(64),cost:f.makeCost({attemptRef:'6'.repeat(64),chargeRef:'7'.repeat(64),currency:'USD',minorUnits:8})});
+ const r=await ql553ReadAnalytics({...f.args,readSamples:async input=>f.snapshot(input,{samples:[a,a,b,c]})});
+ assert.equal(r.state,'SCOPED_ANALYTICS_REVIEW_ONLY',JSON.stringify(r));assert.equal(r.sourceApp,app);assert.equal(r.coverage,'PARTIAL');assert.equal(r.duplicatesCollapsed,1);assert.equal(r.summary.attempts,3);assert.equal(r.summary.delivered,2);assert.equal(r.summary.failed,1);assert.equal(r.summary.meanDeliveryLatencyMs,75);assert.equal(r.summary.missingCost,1);assert.deepEqual(r.summary.approvedCostMinorUnits,{CAD:5,USD:8});assert.equal(r.canBill,false);assert.equal(r.fieldCertified,false);
+ const e=await ql553ReadAnalytics({...f.args,readSamples:async input=>f.snapshot(input,{samples:[],coverage:'UNKNOWN'})});assert.equal(e.summary.deliveryRate,null);assert.equal(e.summary.meanDeliveryLatencyMs,null);assert.equal(e.summary.costCoverage,'NO_APPROVED_COST_SAMPLES');
+ }
+});
+test('QL553 rejects foreign tenant/brand, injected content, forged cost, duplicate charge, conflicting attempts and replay',async()=>{
+ const f=fixture553();
+ for(const patch of [{tenantDigest:'0'.repeat(64)},{brandDigest:'0'.repeat(64)},{challenge:'0'.repeat(64)},{samples:[f.row({body:'private'})]},{samples:[f.row({cost:f.makeCost({},f.f.source)})]},{samples:[f.row({cost:f.makeCost({brandDigest:'0'.repeat(64)})})]},{samples:[f.row(),f.row({latencyMs:10})]},{samples:[f.row(),f.row({attemptRef:'6'.repeat(64),cost:f.makeCost({attemptRef:'6'.repeat(64)})})]}]){
+ const r=await ql553ReadAnalytics({...f.args,readSamples:async input=>f.snapshot(input,patch)});assert.equal(r.state,'HOLD',JSON.stringify(r));assert.equal(r.summary,null);
+ }
+ let saved;const readSamples=async input=>saved??(saved=f.snapshot(input));assert.equal((await ql553ReadAnalytics({...f.args,readSamples})).state,'SCOPED_ANALYTICS_REVIEW_ONLY');assert.equal((await ql553ReadAnalytics({...f.args,readSamples})).state,'HOLD');
+});
