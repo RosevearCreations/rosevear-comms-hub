@@ -5,7 +5,7 @@
  */
 import {DatabaseSync} from 'node:sqlite';
 import {createHash,createPublicKey,verify} from 'node:crypto';
-import {lstatSync,realpathSync,openSync,closeSync,constants,existsSync} from 'node:fs';
+import {lstatSync,realpathSync,openSync,closeSync,constants} from 'node:fs';
 import {isAbsolute,resolve,join} from 'node:path';
 import {canonicalize} from './manifest.mjs';
 const APPS=['icamp','yw','devilndove','rosiedazzlers'];
@@ -43,12 +43,11 @@ function safeFile(root){
  if(!st.isDirectory()||st.isSymbolicLink()||realpathSync(resolved)!==resolved||(process.platform!=='win32'&&(st.mode&0o077)!==0))throw Error('PRIVATE_ROOT');
  // Windows ACL custody is a trusted supervisor prerequisite, not inferred from mode.
  const path=join(resolved,'ql561-outbox.sqlite');
- if(!existsSync(path)){
+ if(!lstatSync(path,{throwIfNoEntry:false})){
   try{const fd=openSync(path,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY,0o600);closeSync(fd)}catch(e){if(e.code!=='EEXIST')throw e}
  }
  for(const name of [path,path+'-journal',path+'-wal',path+'-shm']){
-  if(!existsSync(name))continue;
-  const s=lstatSync(name);if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||(process.platform!=='win32'&&(s.mode&0o077)!==0))throw Error('PRIVATE_FILE');
+  const s=lstatSync(name,{throwIfNoEntry:false});if(!s)continue;if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1||(process.platform!=='win32'&&(s.mode&0o077)!==0))throw Error('PRIVATE_FILE');
  }
  return path;
 }
@@ -66,6 +65,7 @@ function validateRow(row,scope){
 }
 export function openQl561PrivateOutbox({root,scope,policy,supervised=false,now=()=>Date.now()}={}){
  if(supervised!==true||!exact(scope,SC)||!APPS.includes(scope.sourceApp)||!SC.slice(1).every(k=>hex(scope[k]))||!same(policy,scope,SC)||policy.accessPin===policy.sourcePin||!ms(policy.capacity)||policy.capacity>1000)throw Error('QL561_SCOPED_PRIVATE_SUPERVISOR_REQUIRED');
+ scope=Object.freeze({...scope});policy=Object.freeze({...policy});
  const access=pin(policy.accessPublicKeyPem,policy.accessPin),source=pin(policy.sourcePublicKeyPem,policy.sourcePin),scopeDigest=dig(scope),path=safeFile(root);
  const db=new DatabaseSync(path);
  let closed=false;
