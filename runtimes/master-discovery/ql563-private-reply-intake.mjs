@@ -116,5 +116,20 @@ export function openQl563ReplyIntake({root,scope,policy,supervised=false,now=()=
    return {...flags,state:outcome==='RECORDED'?'SIGNED_STAFF_ACK_COMMITTED':'SIGNED_STAFF_ACK_DUPLICATE',replyEventDigest:p.replyEventDigest,packetDigest,committedReadback:true};
   }catch{return hold('ACK_TRANSACTION_DENIED')}
  }
- return Object.freeze({reply,acknowledge,close(){if(!closed){closed=true;db.close()}}});
+ function history({grant}={}){
+  try{
+   if(closed||!signed(grant,access,G))return hold('SIGNED_HISTORY_GRANT_REQUIRED');
+   const g=grant.payload,t=now();if(!binding(g)||!grantOK(g,g,'READ_CONTROLLED_REPLY_HISTORY_ONLY',t))return hold('HISTORY_SCOPE_DENIED');
+   const result=read(c=>{
+    const a=original(c,g),row=c.prepare('SELECT * FROM ql563_replies WHERE reply_event_digest=?').get(g.replyEventDigest);
+    if(!row||row.record_digest!==g.recordDigest||row.recipient_digest!==g.recipientDigest||row.thread_digest!==g.threadDigest||row.reply_digest!==g.replyDigest||row.reply_version!==g.replyToVersion||row.accepted_receipt_digest!==a.receipt_digest||!hex(row.packet_digest)||!ms(row.current_version)||row.current_version<row.reply_version||!ms(row.received_at_ms))throw Error('HISTORY_MISMATCH');
+    const ack=c.prepare('SELECT * FROM ql563_acknowledgments WHERE reply_event_digest=?').get(g.replyEventDigest);
+    if(ack&&(!hex(ack.packet_digest)||!hex(ack.ack_event_digest)||ack.staff_digest!==policy.staffDigest||!ms(ack.acknowledged_at_ms)||ack.acknowledged_at_ms<row.received_at_ms))throw Error('ACK_HISTORY_MISMATCH');
+    return {replyEventDigest:row.reply_event_digest,recordDigest:row.record_digest,threadDigest:row.thread_digest,replyDigest:row.reply_digest,replyToVersion:row.reply_version,currentVersionAtIntake:row.current_version,receivedAtMs:row.received_at_ms,staffAcknowledgmentRecorded:!!ack,acknowledgedAtMs:ack?.acknowledged_at_ms??null,staleVersionNeedsReview:row.current_version>row.reply_version};
+   });
+   if(!grantOK(g,g,'READ_CONTROLLED_REPLY_HISTORY_ONLY',now()))return hold('HISTORY_GRANT_EXPIRED');
+   return {...flags,state:'SCOPED_COMMITTED_REPLY_HISTORY',committedReadback:true,...result};
+  }catch{return hold('HISTORY_READ_DENIED')}
+ }
+ return Object.freeze({reply,acknowledge,history,close(){if(!closed){closed=true;db.close()}}});
 }
