@@ -786,3 +786,62 @@ test('QL560 real client refuses automatic probing and invalid credential materia
  const b=await ql560ProbeScopedIdentity({...args,supervised:true,credentials:{caPem:'private-invalid',clientCertificatePem:'private-invalid',clientKeyPem:'private-invalid'}});
  assert.equal(b.state,'HOLD');assert.equal(b.registryWritten,false);assert.equal(JSON.stringify(b).includes('private-invalid'),false);
 });
+
+import {openQl561PrivateOutbox} from './ql561-private-durable-outbox.mjs';
+function fixture561(root,app='icamp',capacity=3){
+ const access=key538(),source=key538(),scope={sourceApp:app,tenantDigest:'a'.repeat(64),brandDigest:'b'.repeat(64),queueDigest:'c'.repeat(64)};
+ const policy={...scope,capacity,accessPin:pin538(access),accessPublicKeyPem:pem538(access),sourcePin:pin538(source),sourcePublicKeyPem:pem538(source)};
+ const grant=(patch={},key=access)=>packet538({schema:'rosevear.comms.ql561.queue-grant.v1',...scope,grantRef:'d'.repeat(64),permission:'ENQUEUE_CONTROLLED_TEST_METADATA_ONLY',issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ const g=grant(),intent=(patch={},key=source,approval=g)=>packet538({schema:'rosevear.comms.ql561.source-intent.v1',...scope,grantDigest:hash538('sha256').update(canonical538(approval)).digest('hex'),eventRef:'1'.repeat(64),version:1,idempotencyDigest:'2'.repeat(64),contentDigest:'3'.repeat(64),channel:'email',purpose:'CONTROLLED_TEST',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ return {args:{root,scope,policy,supervised:true,now:()=>now538},g,grant,intent,access,source};
+}
+test('QL561 commits one held record, deduplicates across independent connections and recovers after process exit',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path'),{spawnSync}=await import('node:child_process');
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql561-')));let a,b;
+ try{
+ const f=fixture561(root),url=new URL('./ql561-private-durable-outbox.mjs',import.meta.url).href;
+ const script='import {openQl561PrivateOutbox} from '+JSON.stringify(url)+';import {readFileSync} from "node:fs";const x=JSON.parse(readFileSync(0,"utf8"));const q=openQl561PrivateOutbox({...x.args,now:()=>x.now});const r=q.enqueue(x.request);process.stdout.write(JSON.stringify(r));process.exit(r.state==="DURABLE_HELD_OUTBOX_COMMITTED"?0:2);';
+ const {now,...args}=f.args;
+ const child=spawnSync(process.execPath,['--input-type=module','-e',script],{input:JSON.stringify({args,now:now538,request:{grant:f.g,intent:f.intent()}}),encoding:'utf8',timeout:15000});
+ assert.equal(child.status,0,child.stderr+' '+child.stdout);
+ const committed=JSON.parse(child.stdout);assert.equal(committed.committedReadback,true);assert.equal(committed.dispatchEnabled,false);
+ a=openQl561PrivateOutbox(f.args);b=openQl561PrivateOutbox(f.args);
+ const recovered=a.recover({grant:f.g});assert.equal(recovered.state,'DURABLE_HELD_OUTBOX_RECOVERED',JSON.stringify(recovered));assert.equal(recovered.queuedCount,1);assert.equal(recovered.records[0].recordDigest,committed.recordDigest);assert.equal(recovered.records[0].state,'HELD_NO_DISPATCH');
+ assert.equal(b.enqueue({grant:f.g,intent:f.intent()}).state,'DURABLE_HELD_OUTBOX_DUPLICATE');
+ assert.equal(a.enqueue({grant:f.g,intent:f.intent({contentDigest:'4'.repeat(64)})}).state,'HOLD');
+ assert.equal(b.enqueue({grant:f.g,intent:f.intent({eventRef:'5'.repeat(64)})}).state,'HOLD');
+ assert.equal(a.recover({grant:f.g}).queuedCount,1);
+ }finally{a?.close();b?.close();fs.rmSync(root,{recursive:true,force:true})}
+});
+test('QL561 rejects forged/foreign/expired metadata, enforces capacity and queue identity; no dispatch interface',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql561-')));let q;
+ try{
+ const f=fixture561(root,'yw',1);
+ assert.throws(()=>openQl561PrivateOutbox({...f.args,supervised:false}));
+ q=openQl561PrivateOutbox(f.args);
+ for(const patch of [{tenantDigest:'0'.repeat(64)},{brandDigest:'0'.repeat(64)},{grantDigest:'0'.repeat(64)},{purpose:'LIVE_CUSTOMER'},{expiresAtMs:now538-1},{body:'private'},{channel:'voice'}])assert.equal(q.enqueue({grant:f.g,intent:f.intent(patch)}).state,'HOLD');
+ assert.equal(q.enqueue({grant:f.g,intent:f.intent({},f.access)}).state,'HOLD');
+ const bad=f.grant({permission:'SEND'});assert.equal(q.enqueue({grant:bad,intent:f.intent({},f.source,bad)}).state,'HOLD');
+ assert.equal(q.recover({grant:f.g}).queuedCount,0);
+ assert.equal(q.enqueue({grant:f.g,intent:f.intent()}).state,'DURABLE_HELD_OUTBOX_COMMITTED');
+ assert.equal(q.enqueue({grant:f.g,intent:f.intent({eventRef:'5'.repeat(64),idempotencyDigest:'6'.repeat(64)})}).state,'HOLD');
+ assert.equal(q.recover({grant:f.grant({expiresAtMs:now538-1})}).state,'HOLD');
+ assert.equal(q.dispatch,undefined);assert.equal(q.send,undefined);assert.equal(q.recover({grant:f.g}).providerAuthorized,false);
+ assert.throws(()=>openQl561PrivateOutbox(fixture561(root,'icamp').args));
+ q.close();assert.equal(q.recover({grant:f.g}).state,'HOLD');
+ }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
+});
+test('QL561 rolls back an interrupted uncommitted SQLite change and detects altered committed content',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path'),{spawnSync}=await import('node:child_process'),{DatabaseSync}=await import('node:sqlite');
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql561-')));let q,db;
+ try{
+ const f=fixture561(root);q=openQl561PrivateOutbox(f.args);assert.equal(q.enqueue({grant:f.g,intent:f.intent()}).state,'DURABLE_HELD_OUTBOX_COMMITTED');q.close();
+ const file=p.join(root,'ql561-outbox.sqlite');
+ const script='import {DatabaseSync} from "node:sqlite";const d=new DatabaseSync(process.argv[1]);d.exec('+JSON.stringify("BEGIN IMMEDIATE; UPDATE outbox SET content_digest='bad'")+');process.exit(0);';
+ const child=spawnSync(process.execPath,['--input-type=module','-e',script,file],{encoding:'utf8',timeout:15000});assert.equal(child.status,0,child.stderr);
+ q=openQl561PrivateOutbox(f.args);assert.equal(q.recover({grant:f.g}).queuedCount,1);q.close();
+ db=new DatabaseSync(file);db.prepare('UPDATE outbox SET content_digest=?').run('9'.repeat(64));db.close();db=null;
+ q=openQl561PrivateOutbox(f.args);assert.equal(q.recover({grant:f.g}).state,'HOLD');
+ }finally{q?.close();db?.close();fs.rmSync(root,{recursive:true,force:true})}
+});
