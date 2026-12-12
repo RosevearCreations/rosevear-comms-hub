@@ -748,3 +748,41 @@ test('QL559 CLI status and forbidden commands do not inspect or activate runtime
  const out=JSON.parse(r.stdout);assert.equal(out.state,'ORIGINAL_RUNTIME_NOT_OBSERVED');assert.equal(out.networkRequests,0);assert.equal(out.serviceChanged,false);assert.equal(out.fieldCertified,false);assert.equal(r.status,args[0]==='--status'?0:2);
  }
 });
+
+import {ql560EnrollmentEndpointDigest,ql560CheckEnrollmentGrant,ql560ReviewPeerReceipt,ql560ProbeScopedIdentity} from './ql560-scoped-identity-transport.mjs';
+function fixture560(destinationApp='ai-data-platform'){
+ const access=key538(),peer=key538();
+ const scope={sourceApp:'rosevear-comms-hub',destinationApp,scopeDigest:'a'.repeat(64),purpose:'READ_ONLY_IDENTITY_PROBE'};
+ const policy={...scope,url:'https://'+destinationApp+'.example.test:8443/internal/rosevear/comms/identity/v1',serverCertificateSha256:'b'.repeat(64),clientCertificateSha256:'c'.repeat(64),accessPin:pin538(access),accessPublicKeyPem:pem538(access),peerSigningPin:pin538(peer),peerSigningPublicKeyPem:pem538(peer)};
+ const grant=(patch={},key=access)=>packet538({schema:'rosevear.comms.ql560.enrollment-grant.v1',...scope,endpointDigest:ql560EnrollmentEndpointDigest(policy),clientCertificateSha256:policy.clientCertificateSha256,peerSigningPin:policy.peerSigningPin,grantRef:'d'.repeat(64),issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ const challenge='e'.repeat(64);
+ const receipt=(patch={},key=peer)=>packet538({schema:'rosevear.comms.ql560.identity-receipt.v1',...scope,endpointDigest:ql560EnrollmentEndpointDigest(policy),clientCertificateSha256:policy.clientCertificateSha256,peerSigningPin:policy.peerSigningPin,grantRef:'d'.repeat(64),challenge,decision:'SCOPED_CLIENT_IDENTITY_OBSERVED',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ return {args:{scope,policy,grant:grant(),now:now538},grant,receipt,challenge,access,peer};
+}
+test('QL560 signed scoped Master grants and receipts never claim actual TLS or field enrollment from fixtures',()=>{
+ for(const app of ['ai-data-platform','rosevear-ai-hub']){
+ const f=fixture560(app),g=ql560CheckEnrollmentGrant(f.args);assert.equal(g.state,'SCOPED_GRANT_VALID_TRANSPORT_UNOBSERVED');
+ const r=ql560ReviewPeerReceipt({...f.args,challenge:f.challenge,startedAtMs:now538,receipt:f.receipt()});
+ assert.equal(r.state,'SIGNED_PEER_IDENTITY_RECEIPT_REVIEW_ONLY',JSON.stringify(r));assert.equal(r.canSend,false);assert.equal(r.registryWritten,false);assert.equal(r.fieldCertified,false);assert.equal(r.transportObserved,undefined);
+ }
+});
+test('QL560 rejects foreign scope, broad permission, stale/forged grants, unsafe endpoint and replayed receipts',()=>{
+ const f=fixture560();
+ for(const patch of [{destinationApp:'rosevear-ai-hub'},{scopeDigest:'0'.repeat(64)},{purpose:'SEND_CUSTOMER'},{expiresAtMs:now538-1},{clientCertificateSha256:'0'.repeat(64)},{peerSigningPin:'0'.repeat(64)},{endpointDigest:'0'.repeat(64)},{customerDataIncluded:true}]){
+ assert.equal(ql560CheckEnrollmentGrant({...f.args,grant:f.grant(patch)}).state,'HOLD');
+ }
+ assert.equal(ql560CheckEnrollmentGrant({...f.args,grant:f.grant({},f.peer)}).state,'HOLD');
+ for(const url of ['http://peer.example.test/internal/rosevear/comms/identity/v1','https://peer.example.test/other','https://user:pass@peer.example.test/internal/rosevear/comms/identity/v1','https://127.0.0.1/internal/rosevear/comms/identity/v1','https://peer.example.test:9999/internal/rosevear/comms/identity/v1','https://peer.example.test/internal/rosevear/comms/identity/v1?x=1']){
+ assert.equal(ql560CheckEnrollmentGrant({...f.args,policy:{...f.args.policy,url}}).state,'HOLD');
+ }
+ for(const patch of [{challenge:'0'.repeat(64)},{destinationApp:'rosevear-ai-hub'},{clientCertificateSha256:'0'.repeat(64)},{decision:'ALLOW_SEND'},{expiresAtMs:now538-1},{issuedAtMs:now538-1}]){
+ assert.equal(ql560ReviewPeerReceipt({...f.args,challenge:f.challenge,startedAtMs:now538,receipt:f.receipt(patch)}).state,'HOLD');
+ }
+ assert.equal(ql560ReviewPeerReceipt({...f.args,challenge:f.challenge,startedAtMs:now538,receipt:f.receipt({},f.access)}).state,'HOLD');
+});
+test('QL560 real client refuses automatic probing and invalid credential material before network',async()=>{
+ const f=fixture560(),args={...f.args,now:()=>now538};
+ const a=await ql560ProbeScopedIdentity(args);assert.equal(a.reason,'EXPLICIT_SCOPED_PROBE_REQUIRED');
+ const b=await ql560ProbeScopedIdentity({...args,supervised:true,credentials:{caPem:'private-invalid',clientCertificatePem:'private-invalid',clientKeyPem:'private-invalid'}});
+ assert.equal(b.state,'HOLD');assert.equal(b.registryWritten,false);assert.equal(JSON.stringify(b).includes('private-invalid'),false);
+});
