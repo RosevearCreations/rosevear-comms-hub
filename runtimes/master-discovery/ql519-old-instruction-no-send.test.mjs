@@ -1076,3 +1076,30 @@ test('QL566 ambiguous and accepted outcomes remain held after restart; forged, f
  }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
  }
 });
+
+import {QL567_APPS,ql567ReviewSevenSources} from './ql567-seven-source-telemetry.mjs';
+function fixture567(){
+ const keys=QL567_APPS.map(()=>key538()),centralKey=key538();
+ const central={pin:pin538(centralKey),publicKeyPem:pem538(centralKey)};
+ const sources=Object.fromEntries(QL567_APPS.map((a,i)=>[a,{pin:pin538(keys[i]),publicKeyPem:pem538(keys[i]),expectedCommit:(i+1).toString(16).repeat(40),challenge:(i+1).toString(16).repeat(64)}]));
+ const signedHex=(payload,key)=>{const p=packet538(payload,key);return {payload,signature:Buffer.from(p.signature,'base64url').toString('hex')}};
+ const digest=x=>hash538('sha256').update(canonical538(x)).digest('hex');
+ const record=(i,patch={},ackPatch={},key=keys[i])=>{
+ const appId=QL567_APPS[i],sourceCommit=sources[appId].expectedCommit,challenge=sources[appId].challenge,eventId='event_ql567_'+String(i).padStart(8,'0'),nonce=(i+1).toString(16).repeat(32);
+ const sample=signedHex({schema:'rosevear.sysop.statistics.v1',protocolVersion:'1.2',appId,sourceCommit,eventId,nonce,issuedAtMs:now538-10,expiresAtMs:now538+10000,state:'UNKNOWN',challenge,metricsWindowSeconds:60,metrics:{requests:null,serverErrors:null,jobsCompleted:null,jobsFailed:null,queueDepth:i,latencyP95Ms:null,activeSessions:null},sysop:{eventKind:'HEARTBEAT',observedAtMs:now538-10,processUptimeSec:null,restartCount:null,lastRestartAtMs:null,bootTimeMs:null,rebootIsIndependentlyWitnessed:false},dataClass:'NON_SENSITIVE_AGGREGATE',tenantId:null,authorizesAction:false,...patch},key);
+ const ack=signedHex({schema:'rosevear.comms.ql567.central-readback.v1',issuer:'ai-data-platform',appId,sourceCommit,eventId,nonce,challenge,sampleDigest:digest(sample),receiptId:digest(['receipt',i]),readbackDigest:digest(['readback',i]),committedReadback:true,issuedAtMs:now538,expiresAtMs:now538+10000,authorizesAction:false,...ackPatch},centralKey);
+ return {sample,ack};
+ };
+ return {sources,central,record,nowMs:now538,centralKey};
+}
+test('QL567 seven separately pinned sources and central readback review preserve unknown metrics',()=>{
+ const f=fixture567(),records=QL567_APPS.map((_,i)=>f.record(i)),r=ql567ReviewSevenSources({...f,records});
+ assert.equal(r.reviewedCount,7,JSON.stringify(r));assert.equal(r.fieldCertified,false);assert.equal(r.liveTransportVerified,false);assert.equal(r.rows[0].metrics.requests,null);assert.equal(r.rows[0].metrics.queueDepth,0);
+ const partial=ql567ReviewSevenSources({...f,records:records.slice(0,2)});assert.equal(partial.reviewedCount,2);assert.equal(partial.rows[2].metrics.queueDepth,null);
+});
+test('QL567 denies wrong version, foreign tenant, forged source, missing readback and duplicate samples',()=>{
+ const f=fixture567();
+ for(const r of [f.record(0,{sourceCommit:'f'.repeat(40)}),f.record(0,{tenantId:'private'}),f.record(0,{expiresAtMs:now538-1}),f.record(0,{}, {committedReadback:false}),f.record(0,{}, {},f.centralKey),f.record(0,{challenge:'f'.repeat(64)})])assert.equal(ql567ReviewSevenSources({...f,records:[r]}).reviewedCount,0);
+ const p=f.record(0);assert.equal(ql567ReviewSevenSources({...f,records:[p,p]}).state,'HOLD');
+ const other=f.record(1,{}, {receiptId:p.ack.payload.receiptId});assert.equal(ql567ReviewSevenSources({...f,records:[p,other]}).state,'HOLD');
+});
