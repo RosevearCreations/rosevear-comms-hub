@@ -113,7 +113,7 @@ export function openQl565DispatchGate({root,scope,policy,consentPolicy,supervise
     // A retry must have a separately verified definitive not-accepted outcome.
     // QL566 will provide that ledger; no retry reservation is issued here.
     if(g.phase!=='BEFORE_SEND')throw Error('RETRY_RECONCILIATION_REQUIRED');
-    db.prepare('INSERT INTO ql565_reservations VALUES(?,?,?,?,?,?,?,?,?)').run(g.recordDigest,g.subjectDigest,g.businessObjectDigest,dig(consent),dig(pref),dig(notice),dig(grant),t,expires,'REVIEW_RESERVED_NO_DISPATCH');
+    db.prepare('INSERT INTO ql565_reservations VALUES(?,?,?,?,?,?,?,?,?,?)').run(g.recordDigest,g.subjectDigest,g.businessObjectDigest,dig(consent),dig(pref),dig(notice),dig(grant),t,expires,'REVIEW_RESERVED_NO_DISPATCH');
    });
    const committed=read(c=>c.prepare('SELECT * FROM ql565_reservations WHERE record_digest=?').get(g.recordDigest));
    if(!committed||committed.grant_digest!==dig(grant)||committed.consent_digest!==dig(consent)||committed.preference_digest!==dig(pref)||committed.notice_digest!==dig(notice)||committed.state!=='REVIEW_RESERVED_NO_DISPATCH')return hold('COMMIT_READBACK_DENIED');
