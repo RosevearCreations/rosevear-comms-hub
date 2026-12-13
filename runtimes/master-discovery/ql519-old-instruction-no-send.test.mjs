@@ -888,3 +888,51 @@ test('QL562 rejects forged, expired, foreign, unconsented and conflicting provid
  assert.equal(q.intake({grant,consent,packet:f.packet('ACCEPTED',{receiptDigest:'8'.repeat(64)})}).state,'HOLD');
  }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
 });
+
+import {openQl563ReplyIntake} from './ql563-private-reply-intake.mjs';
+function fixture563(root){
+ const f=fixture562(root),receipts=openQl562ReceiptIntake(f.args),p=f.packet();
+ try{assert.equal(receipts.intake({grant:f.grant(),consent:f.consent(),packet:p}).state,'SIGNED_CONTROLLED_RECEIPT_COMMITTED')}finally{receipts.close()}
+ const staff=key538(),scope=f.args.scope,policy={...f.args.policy,staffPin:pin538(staff),staffPublicKeyPem:pem538(staff),staffDigest:'8'.repeat(64)};
+ const bind={recordDigest:p.payload.recordDigest,recipientDigest:p.payload.recipientDigest,providerAccountDigest:p.payload.providerAccountDigest,threadDigest:'9'.repeat(64),replyEventDigest:'a'.repeat(64),replyDigest:'b'.repeat(64),replyToVersion:1};
+ const common={...scope,...bind,issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false};
+ const grant=(permission='RECORD_CONTROLLED_REPLY_ONLY',patch={},key=f.f.access)=>packet538({schema:'rosevear.comms.ql563.reply-grant.v1',...common,permission,...patch},key);
+ const inbound=(patch={},key=f.provider)=>packet538({schema:'rosevear.comms.ql563.inbound-reply.v1',...common,acceptedReceiptDigest:p.payload.receiptDigest,receivedAtMs:now538,...patch},key);
+ const current=(patch={},key=f.f.source)=>packet538({schema:'rosevear.comms.ql563.source-correlation.v1',...common,currentVersion:2,decision:'THREAD_AND_VERSION_CONFIRMED',...patch},key);
+ const ack=(replyPacket,patch={},key=staff)=>packet538({schema:'rosevear.comms.ql563.staff-ack.v1',...common,replyPacketDigest:hash538('sha256').update(canonical538(replyPacket)).digest('hex'),staffDigest:policy.staffDigest,ackEventDigest:'c'.repeat(64),decision:'RECEIVED_FOR_STAFF_REVIEW',...patch},key);
+ return {args:{...f.args,policy},grant,inbound,current,ack,f};
+}
+test('QL563 commits scoped replies and staff acknowledgments, preserves superseded version history and rejects replay conflicts across reopen',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql563-')));let q;
+ try{
+ const f=fixture563(root),inbound=f.inbound(),current=f.current(),grant=f.grant(),ag=f.grant('ACKNOWLEDGE_CONTROLLED_REPLY_ONLY'),hg=f.grant('READ_CONTROLLED_REPLY_HISTORY_ONLY'),ack=f.ack(inbound);
+ q=openQl563ReplyIntake(f.args);
+ assert.equal(q.acknowledge({grant:ag,ack}).state,'HOLD');
+ const r=q.reply({grant,inbound,current});assert.equal(r.state,'SIGNED_REPLY_COMMITTED',JSON.stringify(r));assert.equal(r.staleVersionNeedsReview,true);assert.equal(r.committedReadback,true);assert.equal(r.actualInboundVerified,false);
+ assert.equal(q.history({grant:hg}).staffAcknowledgmentRecorded,false);
+ q.close();q=openQl563ReplyIntake(f.args);
+ assert.equal(q.reply({grant,inbound,current}).state,'SIGNED_REPLY_DUPLICATE');
+ assert.equal(q.acknowledge({grant:ag,ack}).state,'SIGNED_STAFF_ACK_COMMITTED');
+ assert.equal(q.acknowledge({grant:ag,ack}).state,'SIGNED_STAFF_ACK_DUPLICATE');
+ q.close();q=openQl563ReplyIntake(f.args);
+ const h=q.history({grant:hg});assert.equal(h.state,'SCOPED_COMMITTED_REPLY_HISTORY');assert.equal(h.staffAcknowledgmentRecorded,true);assert.equal(h.currentVersionAtIntake,2);assert.equal(h.liveStaffSessionVerified,false);assert.equal(h.dispatchEnabled,false);
+ assert.equal(q.acknowledge({grant:ag,ack:f.ack(inbound,{ackEventDigest:'d'.repeat(64)})}).state,'HOLD');assert.equal(q.send,undefined);
+ }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
+});
+test('QL563 rejects forged sender, wrong original acceptance, thread/version mismatch, foreign staff and unauthorized history',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql563-')));let q;
+ try{
+ const f=fixture563(root),grant=f.grant(),inbound=f.inbound(),current=f.current();q=openQl563ReplyIntake(f.args);
+ for(const patch of [{tenantDigest:'0'.repeat(64)},{recipientDigest:'0'.repeat(64)},{acceptedReceiptDigest:'0'.repeat(64)},{threadDigest:'0'.repeat(64)},{replyToVersion:2},{receivedAtMs:now538-1},{body:'private'}])assert.equal(q.reply({grant,current,inbound:f.inbound(patch)}).state,'HOLD');
+ assert.equal(q.reply({grant,current,inbound:f.inbound({},f.f.f.source)}).state,'HOLD');
+ for(const patch of [{currentVersion:0},{expiresAtMs:now538-1},{decision:'WRONG_THREAD'}])assert.equal(q.reply({grant,inbound,current:f.current(patch)}).state,'HOLD');
+ assert.equal(q.reply({grant,inbound,current}).state,'SIGNED_REPLY_COMMITTED');
+ const ag=f.grant('ACKNOWLEDGE_CONTROLLED_REPLY_ONLY');
+ for(const patch of [{staffDigest:'0'.repeat(64)},{replyPacketDigest:'0'.repeat(64)},{decision:'SEND_REPLY'},{expiresAtMs:now538-1}])assert.equal(q.acknowledge({grant:ag,ack:f.ack(inbound,patch)}).state,'HOLD');
+ assert.equal(q.acknowledge({grant:ag,ack:f.ack(inbound,{},f.f.provider)}).state,'HOLD');
+ assert.equal(q.history({grant}).state,'HOLD');
+ assert.equal(q.history({grant:f.grant('READ_CONTROLLED_REPLY_HISTORY_ONLY',{threadDigest:'0'.repeat(64)})}).state,'HOLD');
+ }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
+});
