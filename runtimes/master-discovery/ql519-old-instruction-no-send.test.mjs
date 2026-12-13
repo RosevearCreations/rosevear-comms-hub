@@ -936,3 +936,34 @@ test('QL563 rejects forged sender, wrong original acceptance, thread/version mis
  assert.equal(q.history({grant:f.grant('READ_CONTROLLED_REPLY_HISTORY_ONLY',{threadDigest:'0'.repeat(64)})}).state,'HOLD');
  }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
 });
+
+import {ql564PrepareMembership} from './ql564-source-staff-membership.mjs';
+function fixture564(app='icamp'){
+ const source=key538(),linkKey=key538();
+ const scope={sourceApp:app,tenantDigest:'a'.repeat(64),brandDigest:'b'.repeat(64),sourceSubjectDigest:'c'.repeat(64),userId:'12345678-1234-4123-8123-123456789abc',sessionId:'87654321-4321-4321-8321-abcdefabcdef'};
+ const policy={...scope,sourcePin:pin538(source),sourcePublicKeyPem:pem538(source),linkPin:pin538(linkKey),linkPublicKeyPem:pem538(linkKey)};
+ const common={...scope,linkRef:'d'.repeat(64),issuedAtMs:now538,expiresAtMs:now538+10000,authorityTransfer:false};
+ const link=packet538({schema:'rosevear.comms.ql564.account-link.v1',...common},linkKey);
+ const membership=(input,patch={},key=source)=>packet538({schema:'rosevear.comms.ql564.source-membership.v1',...common,challenge:input.challenge,membershipVersion:1,role:'operator',active:true,...patch},key);
+ const session={userId:scope.userId,sessionId:scope.sessionId,verified:true,anonymous:false,expiresAtMs:now538+5000};
+ return {args:{scope,policy,link,verifyBrowserSession:async()=>session,readMembership:async input=>membership(input),now:()=>now538},membership,session,linkKey};
+}
+test('QL564 requires current exact browser session and independent source-owned membership for all four apps',async()=>{
+ for(const app of ['icamp','yw','devilndove','rosiedazzlers']){
+ const f=fixture564(app),r=await ql564PrepareMembership(f.args);
+ assert.equal(r.state,'SOURCE_MEMBERSHIP_PROJECTION_READY',JSON.stringify(r));assert.equal(r.projection.source_app,app);assert.equal(r.projection.access_role,'operator');assert.equal(r.expiresAtMs,now538+5000);assert.equal(r.grantWritten,false);assert.equal(r.canSend,false);
+ const revoked=await ql564PrepareMembership({...f.args,readMembership:async input=>f.membership(input,{active:false})});assert.equal(revoked.state,'SOURCE_MEMBERSHIP_REVOCATION_READY');assert.equal(revoked.projection.active,false);
+ }
+});
+test('QL564 rejects forged, expired, anonymous, foreign session, tenant and privileged role claims',async()=>{
+ const f=fixture564();
+ for(const patch of [{anonymous:true},{verified:false},{expiresAtMs:now538},{sessionId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'}])assert.equal((await ql564PrepareMembership({...f.args,verifyBrowserSession:async()=>({...f.session,...patch})})).state,'HOLD');
+ for(const patch of [{tenantDigest:'0'.repeat(64)},{brandDigest:'0'.repeat(64)},{role:'owner'},{role:'admin'},{membershipVersion:0},{expiresAtMs:now538},{challenge:'0'.repeat(64)},{authorityTransfer:true}])assert.equal((await ql564PrepareMembership({...f.args,readMembership:async input=>f.membership(input,patch)})).state,'HOLD');
+ assert.equal((await ql564PrepareMembership({...f.args,readMembership:async input=>f.membership(input,{},f.linkKey)})).state,'HOLD');
+ let saved;const readMembership=async input=>saved??(saved=f.membership(input));assert.equal((await ql564PrepareMembership({...f.args,readMembership})).state,'SOURCE_MEMBERSHIP_PROJECTION_READY');assert.equal((await ql564PrepareMembership({...f.args,readMembership})).state,'HOLD');
+});
+test('QL564 SQL proposal requires restrictive existing grants plus session scope and no browser write grants',()=>{
+ const sql=readFileSync(fileURLToPath(new URL('../../database/proposals/ql564_source_staff_session_rls.sql',import.meta.url)),'utf8');
+ assert.equal((sql.match(/AS RESTRICTIVE FOR SELECT TO authenticated/g)||[]).length,2);
+ assert.match(sql,/FORCE ROW LEVEL SECURITY/);assert.match(sql,/auth\.uid\(\)/);assert.match(sql,/auth\.jwt\(\)->>'session_id'/);assert.match(sql,/auth\.jwt\(\)->>'is_anonymous'/);assert.match(sql,/REVOKE ALL ON public\.ql564_source_staff_memberships FROM PUBLIC,anon,authenticated/);assert.doesNotMatch(sql,/SECURITY DEFINER/);assert.doesNotMatch(sql,/GRANT (?:INSERT|UPDATE|DELETE|ALL) .* TO authenticated/);
+});
