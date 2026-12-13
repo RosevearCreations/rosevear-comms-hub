@@ -40,6 +40,9 @@ const SQL=`CREATE TABLE IF NOT EXISTS ql565_suppression (
  id TEXT PRIMARY KEY,reason TEXT NOT NULL CHECK(reason IN ('CANCELLED','WITHDRAWN','FILLED','SUPERSEDED')),
  evidence_digest TEXT NOT NULL, recorded_at_ms INTEGER NOT NULL, digest TEXT NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS ql565_record_binding (
+ record_digest TEXT PRIMARY KEY REFERENCES outbox(record_digest), subject_digest TEXT NOT NULL,business_digest TEXT NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS ql565_reservations (
  record_digest TEXT PRIMARY KEY REFERENCES outbox(record_digest),
  subject_digest TEXT NOT NULL,business_digest TEXT NOT NULL,consent_digest TEXT NOT NULL,
@@ -81,7 +84,15 @@ export function openQl565DispatchGate({root,scope,policy,consentPolicy,supervise
  async function review({grant,readCurrent,readPreferences,readNotice}={}){
   try{
    if(closed||!signed(grant,access)||!grantOK(grant.payload,now())||[readCurrent,readPreferences,readNotice].some(x=>typeof x!=='function'))return hold('SCOPED_REVIEW_GRANT_REQUIRED');
-   const g=structuredClone(grant.payload),row=read(c=>held(c,g.recordDigest));
+   grant=structuredClone(grant);
+   const g=grant.payload,start=now();
+   const row=tx(db,()=>{
+    identity(db);if(!grantOK(g,start))throw Error('EXPIRED');
+    const r=held(db,g.recordDigest),binding=db.prepare('SELECT * FROM ql565_record_binding WHERE record_digest=?').get(g.recordDigest);
+    if(binding){if(binding.subject_digest!==g.subjectDigest||binding.business_digest!==g.businessObjectDigest)throw Error('IMMUTABLE_RECORD_BINDING')}
+    else db.prepare('INSERT INTO ql565_record_binding VALUES(?,?,?)').run(g.recordDigest,g.subjectDigest,g.businessObjectDigest);
+    return r;
+   });
    const request={sourceApp:scope.sourceApp,tenantDigest:scope.tenantDigest,subjectDigest:g.subjectDigest,channel:row.channel,purpose:'SERVICE',messageId:row.event_ref,messageVersion:row.version,contentDigest:row.content_digest};
    const job={sourceApp:scope.sourceApp,tenantDigest:scope.tenantDigest,businessObjectDigest:g.businessObjectDigest,noticeId:row.event_ref,noticeVersion:row.version,contentDigest:row.content_digest};
    const noticeKey=dig([job.sourceApp,job.tenantDigest,job.businessObjectDigest,job.noticeId,job.noticeVersion]);
@@ -95,7 +106,7 @@ export function openQl565DispatchGate({root,scope,policy,consentPolicy,supervise
    if(dig(consent)!==result.consentEvidenceDigest||dig(pref)!==result.evidenceDigest)return hold('EVIDENCE_MISMATCH');
    tx(db,()=>{
     const t=now();identity(db);held(db,g.recordDigest);
-    if(!grantOK(g,t)||!ms(expires)||expires<=t||quietNow(pref.payload.quiet,t)||suppression(db,noticeKey))throw Error('EXPIRED_OR_SUPPRESSED');
+    if(t<start||!grantOK(g,t)||![notice.payload,consent.payload,pref.payload].every(p=>fresh(p,t))||!ms(expires)||expires<=t||quietNow(pref.payload.quiet,t)||suppression(db,noticeKey))throw Error('EXPIRED_OR_SUPPRESSED');
     if(db.prepare('SELECT 1 FROM outbox WHERE event_ref=? AND version>?').get(row.event_ref,row.version))throw Error('SUPERSEDED');
     if(db.prepare('SELECT 1 FROM ql562_receipts WHERE record_digest=?').get(g.recordDigest))throw Error('PRIOR_RECEIPT');
     if(db.prepare('SELECT 1 FROM ql565_reservations WHERE record_digest=?').get(g.recordDigest))throw Error('PRIOR_RESERVATION_RECONCILE');
