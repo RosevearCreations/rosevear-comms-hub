@@ -981,7 +981,7 @@ function fixture565(root,app='icamp'){
  const receipts=openQl562ReceiptIntake(args);receipts.close();
  const grant=(patch={})=>packet538({schema:'rosevear.comms.ql565.review-grant.v1',...scope,recordDigest:record.recordDigest,subjectDigest:f.base.scope.subjectDigest,businessObjectDigest:'7'.repeat(64),phase:'BEFORE_SEND',permission:'RESERVE_CONTROLLED_REVIEW_ONLY',issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},access);
  const notice=(input,patch={})=>packet538({schema:'rosevear.comms.ql537.notice-state.v1',...input,sourceRevision:policy.sourceRevision,currentVersion:1,currentContentDigest:contentDigest,businessState:'ACTIVE',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},source);
- return {args:{...args,consentPolicy:f.send.consentPolicy},review:{grant:grant(),readNotice:async input=>notice(input),readCurrent:async input=>f.consent(input),readPreferences:async input=>f.snapshot(input)},grant,notice,f};
+ return {args:{...args,consentPolicy:f.send.consentPolicy},review:{grant:grant(),readNotice:async input=>notice(input),readCurrent:async input=>f.consent(input),readPreferences:async input=>f.snapshot(input)},grant,notice,f,provider};
 }
 test('QL565 composes actual signed QL536/537/554 reviews with one durable local no-dispatch reservation for all four sources',async()=>{
  const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
@@ -1021,4 +1021,58 @@ test('QL565 persists terminal cancellation and supersession; fresh consent, pref
  }
  const valid=await q.review(f.review);assert.equal(valid.state,'DURABLE_REVIEW_RESERVED_NO_DISPATCH',JSON.stringify(valid));
  }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
+});
+
+import {openQl566RecoveryWorkbench} from './ql566-recovery-workbench.mjs';
+async function fixture566(root){
+ const f=fixture565(root),q=openQl565DispatchGate(f.args);
+ try{const res=await q.review(f.review);assert.equal(res.state,'DURABLE_REVIEW_RESERVED_NO_DISPATCH',JSON.stringify(res))}finally{q.close()}
+ const alt=key538(),access=f.f.f.access,source=f.f.f.source;
+ const policy={...f.args.policy,maxAttempts:2,routes:[{id:'provider_primary',channel:'email',pin:pin538(f.provider),publicKeyPem:pem538(f.provider)},{id:'provider_alternate',channel:'email',pin:pin538(alt),publicKeyPem:pem538(alt)}]};
+ const {scope}=f.args,recordDigest=f.review.grant.payload.recordDigest,recipientDigest=f.review.grant.payload.subjectDigest;
+ const digest=v=>hash538('sha256').update(canonical538(v)).digest('hex');
+ const job={sourceApp:scope.sourceApp,tenantDigest:scope.tenantDigest,noticeDigest:recordDigest,recipientDigest,version:1,contentDigest:'d'.repeat(64)};
+ const intentDigest=digest(job),attemptDigest=digest({recordDigest,reservationGrantDigest:digest(f.review.grant),providerId:policy.routes[0].id,attempt:1});
+ let clock=now538;
+ const grant=(permission,patch={})=>packet538({schema:'rosevear.comms.ql566.recovery-grant.v1',...scope,recordDigest,recipientDigest,permission,issuedAtMs:clock,expiresAtMs:clock+10000,customerDataIncluded:false,authorityTransfer:false,...patch},access);
+ const packet=(outcome='DEFINITIVELY_NOT_ACCEPTED',patch={},key=f.provider)=>packet538({schema:'rosevear.comms.ql538.provider-outcome.v1',intentDigest,providerId:policy.routes[0].id,channel:'email',attempt:1,attemptDigest,outcome,receiptDigest:'8'.repeat(64),observedAtMs:now538,expiresAtMs:now538+60000,customerDataIncluded:false,authorityTransfer:false,...patch},key);
+ const sourceRead=(input,patch={})=>packet538({schema:'rosevear.comms.ql538.source-route-review.v1',...input,currentVersion:1,consent:'SERVICE_ALLOWED',noticeState:'ACTIVE',issuedAtMs:clock,expiresAtMs:clock+10000,customerDataIncluded:false,authorityTransfer:false,...patch},source);
+ return {args:{...f.args,policy,now:()=>clock},grant,packet,sourceRead,advance:ms=>{clock+=ms},alt};
+}
+test('QL566 durable backoff and one alternate review survive reopen, without dispatch or duplicate reservation',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql566-')));let q,b;
+ try{
+ const f=await fixture566(root);q=openQl566RecoveryWorkbench(f.args);
+ const g=f.grant('RECORD_PROVIDER_OUTCOME_ONLY'),packet=f.packet();
+ const r=q.recordOutcome({grant:g,packet});assert.equal(r.state,'RETRY_REVIEW_DUE',JSON.stringify(r));assert.equal(r.retryAtMs,now538+1000);
+ assert.equal(q.recordOutcome({grant:g,packet}).duplicate,true);
+ assert.equal(q.recordOutcome({grant:g,packet:f.packet('ACCEPTED')}).state,'HOLD');
+ assert.equal((await q.reviewRecovery({grant:f.grant('REVIEW_ALTERNATE_ROUTE_ONLY'),readSource:async input=>f.sourceRead(input)})).state,'HOLD');
+ q.close();q=openQl566RecoveryWorkbench(f.args);b=openQl566RecoveryWorkbench(f.args);f.advance(1000);
+ assert.equal(q.status({grant:f.grant('READ_RECOVERY_STATUS_ONLY')}).state,'RETRY_REVIEW_DUE');
+ assert.equal((await q.reviewRecovery({grant:f.grant('REVIEW_ALTERNATE_ROUTE_ONLY'),readSource:async input=>f.sourceRead(input,{consent:'DENIED'})})).state,'HOLD');
+ const request={grant:f.grant('REVIEW_ALTERNATE_ROUTE_ONLY'),readSource:async input=>f.sourceRead(input)};
+ const results=await Promise.all([q.reviewRecovery(request),b.reviewRecovery(request)]);
+ assert.equal(results.filter(x=>x.state==='DURABLE_ALTERNATE_ROUTE_REVIEW_ONLY').length,1,JSON.stringify(results));
+ assert.ok(results.every(x=>x.dispatchEnabled===false&&x.providerAttempted===false));
+ assert.equal(q.status({grant:f.grant('READ_RECOVERY_STATUS_ONLY')}).reviewRecorded,true);
+ assert.equal(q.send,undefined);
+ }finally{q?.close();b?.close();fs.rmSync(root,{recursive:true,force:true})}
+});
+test('QL566 ambiguous and accepted outcomes remain held after restart; forged, foreign or mismatched attempts denied',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ for(const [outcome,state] of [['AMBIGUOUS','DEAD_LETTER_AMBIGUOUS'],['ACCEPTED','RECEIPT_FOUND']]){
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql566-')));let q;
+ try{
+ const f=await fixture566(root);q=openQl566RecoveryWorkbench(f.args);const grant=f.grant('RECORD_PROVIDER_OUTCOME_ONLY');
+ assert.equal(q.recordOutcome({grant,packet:f.packet(outcome,{},f.alt)}).state,'HOLD');
+ assert.equal(q.recordOutcome({grant,packet:f.packet(outcome,{attemptDigest:'0'.repeat(64)})}).state,'HOLD');
+ assert.equal(q.recordOutcome({grant:f.grant('RECORD_PROVIDER_OUTCOME_ONLY',{tenantDigest:'0'.repeat(64)}),packet:f.packet(outcome)}).state,'HOLD');
+ assert.equal(q.recordOutcome({grant,packet:f.packet(outcome)}).state,state);
+ q.close();q=openQl566RecoveryWorkbench(f.args);f.advance(2000);
+ assert.equal(q.status({grant:f.grant('READ_RECOVERY_STATUS_ONLY')}).state,state);
+ let reads=0;assert.equal((await q.reviewRecovery({grant:f.grant('REVIEW_ALTERNATE_ROUTE_ONLY'),readSource:async input=>{reads++;return f.sourceRead(input)}})).state,'HOLD');assert.equal(reads,0);
+ }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
+ }
 });
