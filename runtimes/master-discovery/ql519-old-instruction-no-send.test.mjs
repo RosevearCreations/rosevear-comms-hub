@@ -845,3 +845,46 @@ test('QL561 rolls back an interrupted uncommitted SQLite change and detects alte
  q=openQl561PrivateOutbox(f.args);assert.equal(q.recover({grant:f.g}).state,'HOLD');
  }finally{q?.close();db?.close();fs.rmSync(root,{recursive:true,force:true})}
 });
+
+import {openQl562ReceiptIntake} from './ql562-controlled-receipt-intake.mjs';
+function fixture562(root){
+ const f=fixture561(root),outbox=openQl561PrivateOutbox(f.args),record=outbox.enqueue({grant:f.g,intent:f.intent()});outbox.close();
+ assert.equal(record.state,'DURABLE_HELD_OUTBOX_COMMITTED');
+ const provider=key538(),scope=f.args.scope,policy={...f.args.policy,providerPin:pin538(provider),providerPublicKeyPem:pem538(provider),providerAccountDigest:'a'.repeat(64)};
+ const binding={recordDigest:record.recordDigest,eventRef:'1'.repeat(64),version:1,channel:'email',recipientDigest:'b'.repeat(64),providerAccountDigest:policy.providerAccountDigest};
+ const common={...scope,...binding,issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false};
+ const grant=(patch={},key=f.access)=>packet538({schema:'rosevear.comms.ql562.receipt-grant.v1',...common,permission:'RECORD_CONTROLLED_TEST_RECEIPT_ONLY',...patch},key);
+ const consent=(patch={},key=f.source)=>packet538({schema:'rosevear.comms.ql562.test-recipient-consent.v1',...common,decision:'CONTROLLED_TEST_RECIPIENT_CONSENTED',...patch},key);
+ const packet=(stage='ACCEPTED',patch={},key=provider)=>packet538({schema:'rosevear.comms.ql562.provider-receipt.v1',...common,issuedAtMs:now538,observedAtMs:now538,stage,eventDigest:(stage==='ACCEPTED'?'4':'5').repeat(64),receiptDigest:(stage==='ACCEPTED'?'6':'7').repeat(64),precedingAcceptanceDigest:stage==='ACCEPTED'?null:'6'.repeat(64),...patch},key);
+ return {args:{...f.args,policy},grant,consent,packet,f,provider};
+}
+test('QL562 commits acceptance and distinct correlated delivery only in order, survives reopen, and never enables dispatch',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql562-')));let q;
+ try{
+ const f=fixture562(root),grant=f.grant(),consent=f.consent(),a=f.packet(),d=f.packet('DELIVERED');
+ q=openQl562ReceiptIntake(f.args);
+ assert.equal(q.intake({grant,consent,packet:d}).state,'HOLD');
+ const result=q.intake({grant,consent,packet:a});assert.equal(result.state,'SIGNED_CONTROLLED_RECEIPT_COMMITTED',JSON.stringify(result));assert.equal(result.committedReadback,true);
+ q.close();q=openQl562ReceiptIntake(f.args);
+ assert.equal(q.intake({grant,consent,packet:a}).state,'SIGNED_CONTROLLED_RECEIPT_DUPLICATE');
+ const delivered=q.intake({grant,consent,packet:d});assert.equal(delivered.state,'SIGNED_CONTROLLED_RECEIPT_COMMITTED');assert.equal(delivered.actualProviderDeliveryVerified,false);assert.equal(delivered.dispatchEnabled,false);
+ assert.equal(q.intake({grant,consent,packet:d}).state,'SIGNED_CONTROLLED_RECEIPT_DUPLICATE');assert.equal(q.send,undefined);
+ const out=openQl561PrivateOutbox(f.f.args);try{assert.equal(out.recover({grant:f.f.g}).records[0].state,'HELD_NO_DISPATCH')}finally{out.close()}
+ }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
+});
+test('QL562 rejects forged, expired, foreign, unconsented and conflicting provider events',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql562-')));let q;
+ try{
+ const f=fixture562(root),grant=f.grant(),consent=f.consent();q=openQl562ReceiptIntake(f.args);
+ for(const patch of [{tenantDigest:'0'.repeat(64)},{recipientDigest:'0'.repeat(64)},{providerAccountDigest:'0'.repeat(64)},{version:2},{expiresAtMs:now538-1},{body:'private'},{observedAtMs:now538-1}]){
+ assert.equal(q.intake({grant,consent,packet:f.packet('ACCEPTED',patch)}).state,'HOLD');
+ }
+ assert.equal(q.intake({grant,consent,packet:f.packet('ACCEPTED',{},f.f.source)}).state,'HOLD');
+ assert.equal(q.intake({grant,consent:f.consent({decision:'OPT_OUT'}),packet:f.packet()}).state,'HOLD');
+ assert.equal(q.intake({grant,consent,packet:f.packet()}).state,'SIGNED_CONTROLLED_RECEIPT_COMMITTED');
+ for(const patch of [{precedingAcceptanceDigest:'0'.repeat(64)},{eventDigest:'4'.repeat(64)},{receiptDigest:'6'.repeat(64)}])assert.equal(q.intake({grant,consent,packet:f.packet('DELIVERED',patch)}).state,'HOLD');
+ assert.equal(q.intake({grant,consent,packet:f.packet('ACCEPTED',{receiptDigest:'8'.repeat(64)})}).state,'HOLD');
+ }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
+});
