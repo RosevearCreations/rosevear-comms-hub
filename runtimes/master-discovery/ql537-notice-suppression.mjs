@@ -8,7 +8,7 @@ import {mkdirSync,lstatSync,openSync,readFileSync,writeFileSync,fsyncSync,closeS
 import {isAbsolute,resolve,join} from 'node:path';
 import {canonicalize} from './manifest.mjs';
 const H=/^[a-f0-9]{64}$/,SHA=/^[a-f0-9]{40}$/,ID=/^[A-Za-z0-9_-]{8,96}$/;
-const APPS=new Set(['icamp','yw','rosiedazzlers']);
+const APPS=new Set(['icamp','yw','rosiedazzlers','devilndove']);
 const JOB=['sourceApp','tenantDigest','businessObjectDigest','noticeId','noticeVersion','contentDigest'];
 const FIELDS=['schema',...JOB,'challenge','sourceRevision','currentVersion','currentContentDigest','businessState','issuedAtMs','expiresAtMs','customerDataIncluded','authorityTransfer'];
 const REASONS=new Set(['CANCELLED','WITHDRAWN','FILLED','SUPERSEDED']);
