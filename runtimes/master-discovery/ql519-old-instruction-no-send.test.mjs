@@ -967,3 +967,58 @@ test('QL564 SQL proposal requires restrictive existing grants plus session scope
  assert.equal((sql.match(/AS RESTRICTIVE FOR SELECT TO authenticated/g)||[]).length,2);
  assert.match(sql,/FORCE ROW LEVEL SECURITY/);assert.match(sql,/auth\.uid\(\)/);assert.match(sql,/auth\.jwt\(\)->>'session_id'/);assert.match(sql,/auth\.jwt\(\)->>'is_anonymous'/);assert.match(sql,/REVOKE ALL ON public\.ql564_source_staff_memberships FROM PUBLIC,anon,authenticated/);assert.doesNotMatch(sql,/SECURITY DEFINER/);assert.doesNotMatch(sql,/GRANT (?:INSERT|UPDATE|DELETE|ALL) .* TO authenticated/);
 });
+
+import {openQl565DispatchGate} from './ql565-atomic-dispatch-gate.mjs';
+function fixture565(root,app='icamp'){
+ const f=fixture554(app),access=f.f.access,source=f.f.source,provider=key538();
+ const scope={sourceApp:app,tenantDigest:f.base.scope.tenantDigest,brandDigest:f.base.scope.brandDigest,queueDigest:'9'.repeat(64)};
+ const policy={...f.base.policy,...scope,capacity:3,accessPin:pin538(access),accessPublicKeyPem:pem538(access),sourcePin:pin538(source),sourcePublicKeyPem:pem538(source),providerPin:pin538(provider),providerPublicKeyPem:pem538(provider),providerAccountDigest:'8'.repeat(64)};
+ const args={root,scope,policy,supervised:true,now:()=>now538},out=openQl561PrivateOutbox(args);
+ const grant0=packet538({schema:'rosevear.comms.ql561.queue-grant.v1',...scope,grantRef:'4'.repeat(64),permission:'ENQUEUE_CONTROLLED_TEST_METADATA_ONLY',issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false},access);
+ const eventRef='1'.repeat(64),contentDigest='d'.repeat(64);
+ const intent=packet538({schema:'rosevear.comms.ql561.source-intent.v1',...scope,grantDigest:hash538('sha256').update(canonical538(grant0)).digest('hex'),eventRef,version:1,idempotencyDigest:'2'.repeat(64),contentDigest,channel:'email',purpose:'CONTROLLED_TEST',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false},source);
+ let record;try{record=out.enqueue({grant:grant0,intent});assert.equal(record.state,'DURABLE_HELD_OUTBOX_COMMITTED')}finally{out.close()}
+ const receipts=openQl562ReceiptIntake(args);receipts.close();
+ const grant=(patch={})=>packet538({schema:'rosevear.comms.ql565.review-grant.v1',...scope,recordDigest:record.recordDigest,subjectDigest:f.base.scope.subjectDigest,businessObjectDigest:'7'.repeat(64),phase:'BEFORE_SEND',permission:'RESERVE_CONTROLLED_REVIEW_ONLY',issuedAtMs:now538-10,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},access);
+ const notice=(input,patch={})=>packet538({schema:'rosevear.comms.ql537.notice-state.v1',...input,sourceRevision:policy.sourceRevision,currentVersion:1,currentContentDigest:contentDigest,businessState:'ACTIVE',issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false,...patch},source);
+ return {args:{...args,consentPolicy:f.send.consentPolicy},review:{grant:grant(),readNotice:async input=>notice(input),readCurrent:async input=>f.consent(input),readPreferences:async input=>f.snapshot(input)},grant,notice,f};
+}
+test('QL565 composes actual signed QL536/537/554 reviews with one durable local no-dispatch reservation for all four sources',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ for(const app of ['icamp','yw','devilndove','rosiedazzlers']){
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql565-')));let a,b;
+ try{
+ const f=fixture565(root,app);a=openQl565DispatchGate(f.args);b=openQl565DispatchGate(f.args);
+ const results=await Promise.all([a.review(f.review),b.review(f.review)]);
+ assert.equal(results.filter(r=>r.state==='DURABLE_REVIEW_RESERVED_NO_DISPATCH').length,1,JSON.stringify(results));
+ assert.ok(results.every(r=>r.canSend===false&&r.dispatchEnabled===false&&r.providerAttempted===false));
+ a.close();b.close();a=openQl565DispatchGate(f.args);
+ assert.equal((await a.review(f.review)).state,'HOLD');
+ assert.equal((await a.review({...f.review,grant:f.grant({phase:'RETRY'})})).state,'HOLD');
+ assert.equal(a.send,undefined);
+ }finally{a?.close();b?.close();fs.rmSync(root,{recursive:true,force:true})}
+ }
+});
+test('QL565 persists terminal cancellation and supersession; fresh consent, preferences, expiry and scope veto before reservation',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ for(const patch of [{businessState:'CANCELLED'},{currentVersion:2}]){
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql565-')));let q;
+ try{
+ const f=fixture565(root);q=openQl565DispatchGate(f.args);
+ const first=await q.review({...f.review,readNotice:async input=>f.notice(input,patch)});
+ assert.equal(first.state,'HOLD');assert.equal(first.reason,patch.businessState??'SUPERSEDED');
+ q.close();q=openQl565DispatchGate(f.args);let calls=0;
+ const next=await q.review({...f.review,readNotice:async input=>{calls++;return f.notice(input)}});
+ assert.equal(next.state,'HOLD');assert.equal(next.reason,first.reason);assert.equal(calls,0);
+ assert.equal((await q.review({...f.review,grant:f.grant({businessObjectDigest:'0'.repeat(64)})})).state,'HOLD');
+ }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
+ }
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql565-')));let q;
+ try{
+ const f=fixture565(root);q=openQl565DispatchGate(f.args);
+ for(const x of [{readCurrent:async input=>f.f.consent(input,{suppressed:true})},{readPreferences:async input=>f.f.snapshot(input,{globalUnsubscribe:true})},{readNotice:async input=>f.notice(input,{currentContentDigest:'0'.repeat(64)})},{grant:f.grant({phase:'RETRY'})},{grant:f.grant({tenantDigest:'0'.repeat(64)})}]){
+ assert.equal((await q.review({...f.review,...x})).state,'HOLD');
+ }
+ const valid=await q.review(f.review);assert.equal(valid.state,'DURABLE_REVIEW_RESERVED_NO_DISPATCH',JSON.stringify(valid));
+ }finally{q?.close();fs.rmSync(root,{recursive:true,force:true})}
+});
