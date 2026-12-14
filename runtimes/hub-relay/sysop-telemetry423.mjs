@@ -13,7 +13,9 @@ export function createSysopTelemetryHandler({env=process.env,now=()=>Date.now()}
   const token=env.ROSEVEAR_SYSOP_TELEMETRY_READ_TOKEN,pem=env.ROSEVEAR_SYSOP_TELEMETRY_PRIVATE_KEY_PEM,commit=env.ROSEVEAR_SYSOP_TELEMETRY_SOURCE_COMMIT||env.GITHUB_SHA||'';
   if(!token||!pem||!/^[a-f0-9]{40}$/.test(commit))return json(res,503,{state:'NOT_ENROLLED',connected:false,authorizesAction:false});
   if(!equal(String(req.headers['x-rosevear-telemetry-token']??''),token))return json(res,401,{state:'NOT_AUTHORIZED',connected:false,authorizesAction:false});
-  try{const nowMs=now();const payload={schema:SYSOP_TELEMETRY_SCHEMA,protocolVersion:'1.1',appId:'rosevear-comms-hub',sourceCommit:commit,eventId:randomUUID().replaceAll('-',''),nonce:randomBytes(16).toString('hex'),issuedAtMs:nowMs,expiresAtMs:nowMs+60000,state:'UNKNOWN',metricsWindowSeconds:60,
+  const challenge=req.headers['x-rosevear-telemetry-challenge'];
+  if(typeof challenge!=='string'||!/^[a-f0-9]{64}$/.test(challenge))return json(res,400,{state:'INVALID_CHALLENGE',connected:false,authorizesAction:false});
+  try{const nowMs=now();const payload={schema:SYSOP_TELEMETRY_SCHEMA,protocolVersion:'1.2',appId:'rosevear-comms-hub',sourceCommit:commit,eventId:randomUUID().replaceAll('-',''),nonce:randomBytes(16).toString('hex'),challenge,issuedAtMs:nowMs,expiresAtMs:nowMs+60000,state:'UNKNOWN',metricsWindowSeconds:60,
    metrics:{requests:null,serverErrors:null,jobsCompleted:null,jobsFailed:null,queueDepth:null,latencyP95Ms:null,activeSessions:null},
    sysop:{eventKind:'HEARTBEAT',observedAtMs:nowMs,processUptimeSec:Math.floor(process.uptime()),restartCount:null,lastRestartAtMs:null,bootTimeMs:null,rebootIsIndependentlyWitnessed:false},
    dataClass:'NON_SENSITIVE_AGGREGATE',tenantId:null,authorizesAction:false};
