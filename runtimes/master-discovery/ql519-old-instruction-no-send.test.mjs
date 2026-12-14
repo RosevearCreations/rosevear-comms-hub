@@ -1103,3 +1103,57 @@ test('QL567 denies wrong version, foreign tenant, forged source, missing readbac
  const p=f.record(0);assert.equal(ql567ReviewSevenSources({...f,records:[p,p]}).state,'HOLD');
  const other=f.record(1,{}, {receiptId:p.ack.payload.receiptId});assert.equal(ql567ReviewSevenSources({...f,records:[p,other]}).state,'HOLD');
 });
+
+import {ql568ReadCampPilot} from './ql568-camp-pilot-readback.mjs';
+function fixture568(root){
+ const f=fixture563(root),q=openQl561PrivateOutbox(f.f.f.args);
+ let updated;try{updated=q.enqueue({grant:f.f.f.g,intent:f.f.f.intent({version:2,idempotencyDigest:'e'.repeat(64),contentDigest:'f'.repeat(64)})});assert.equal(updated.state,'DURABLE_HELD_OUTBOX_COMMITTED',JSON.stringify(updated))}finally{q.close()}
+ const inbound=f.inbound(),binding=inbound.payload,policy={...f.args.policy,campRosevearTenantDigest:f.args.scope.tenantDigest};
+ const b={stayDigest:'2'.repeat(64),threadDigest:binding.threadDigest,recipientDigest:binding.recipientDigest,eventRef:'1'.repeat(64),originalRecordDigest:binding.recordDigest,updatedRecordDigest:updated.recordDigest,replyEventDigest:binding.replyEventDigest,faultDigest:'d'.repeat(64),deliveryDigest:'e'.repeat(64)};
+ const scope=f.args.scope,t={issuedAtMs:now538,expiresAtMs:now538+10000,customerDataIncluded:false,authorityTransfer:false};
+ const access=f.f.f.access,sourceKey=f.f.f.source;
+ const grant=(patch={},key=access)=>packet538({schema:'rosevear.comms.ql568.pilot-read-grant.v1',...scope,...b,permission:'READ_CONTROLLED_CAMP_PILOT_ONLY',...t,...patch},key);
+ const source=(g,patch={},key=sourceKey)=>packet538({schema:'rosevear.comms.ql568.camp-stay-mapping.v1',...scope,...b,grantDigest:hash538('sha256').update(canonical538(g)).digest('hex'),currentVersion:2,bookingState:'CONFIRMED',consent:'SERVICE_ALLOWED',transport:'AVAILABLE',faultState:'OPEN',deliveryState:'CANCELLED',...t,...patch},key);
+ const g=grant(),args={...f.args,policy,grant:g,source:source(g)};
+ function fill(){
+  const receipt=openQl562ReceiptIntake(f.f.args);
+  try{
+   assert.equal(receipt.intake({grant:f.f.grant(),consent:f.f.consent(),packet:f.f.packet('DELIVERED')}).state,'SIGNED_CONTROLLED_RECEIPT_COMMITTED');
+   const v2={recordDigest:updated.recordDigest,version:2};
+   for(const [stage,eventDigest,receiptDigest,precedingAcceptanceDigest] of [['ACCEPTED','d'.repeat(64),'e'.repeat(64),null],['DELIVERED','f'.repeat(64),'0'.repeat(64),'e'.repeat(64)]]){
+    const result=receipt.intake({grant:f.f.grant(v2),consent:f.f.consent(v2),packet:f.f.packet(stage,{...v2,eventDigest,receiptDigest,precedingAcceptanceDigest})});
+    assert.equal(result.state,'SIGNED_CONTROLLED_RECEIPT_COMMITTED',JSON.stringify(result));
+   }
+  }finally{receipt.close()}
+  const replies=openQl563ReplyIntake(f.args);
+  try{
+   assert.equal(replies.reply({grant:f.grant(),inbound,current:f.current()}).state,'SIGNED_REPLY_COMMITTED');
+   assert.equal(replies.acknowledge({grant:f.grant('ACKNOWLEDGE_CONTROLLED_REPLY_ONLY'),ack:f.ack(inbound)}).state,'SIGNED_STAFF_ACK_COMMITTED');
+  }finally{replies.close()}
+ }
+ // Initialize the existing staff identity without inventing a reply.
+ const intake=openQl563ReplyIntake(f.args);intake.close();
+ return {args,grant,source,fill,sourceKey};
+}
+test('QL568 reads committed Camp Rosevear v1/v2, older reply and staff handover without confusing acceptance with delivery',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql568-')));
+ try{
+ const f=fixture568(root),before=ql568ReadCampPilot(f.args);
+ assert.equal(before.state,'CONTROLLED_CAMP_PILOT_READBACK',JSON.stringify(before));assert.equal(before.steps.find(s=>s.id==='arrival-v1').state,'SIGNED_ACCEPTANCE_RECORD');assert.equal(before.steps.find(s=>s.id==='arrival-v2').state,'SAVED_NOT_DISPATCHED');assert.equal(before.allArrivalEvidenceRecorded,false);
+ f.fill();const r=ql568ReadCampPilot(f.args);
+ assert.equal(r.state,'CONTROLLED_CAMP_PILOT_READBACK',JSON.stringify(r));assert.equal(r.allArrivalEvidenceRecorded,true);assert.equal(r.steps.find(s=>s.id==='guest-reply-v1').state,'OLDER_VERSION_REVIEW_REQUIRED');assert.equal(r.steps.find(s=>s.id==='staff-handover').state,'SIGNED_ACK_RECORD');assert.equal(r.paidDeliveryVeto,'CANCELLED_DELIVERY');assert.equal(r.siteFaultRemainsOpen,true);assert.equal(r.oldVersionRetryDenied,true);assert.equal(r.actualDeviceJourneysVerified,false);assert.equal(r.actualProviderDeliveryVerified,false);assert.equal(r.canSend,false);
+ for(const [patch,reason] of [[{consent:'OPTED_OUT'},'CONSENT_NOT_CURRENT'],[{transport:'OUTAGE'},'PROVIDER_RECHECK_REQUIRED'],[{bookingState:'CANCELLED'},'STAY_CANCELLED']])assert.equal(ql568ReadCampPilot({...f.args,source:f.source(f.args.grant,patch)}).dispatchVeto,reason);
+ }finally{fs.rmSync(root,{recursive:true,force:true})}
+});
+test('QL568 rejects wrong tenant, forged mapping, mismatched stay, duplicate fault and delivery identity, expired scope',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
+ const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql568-')));
+ try{
+ const f=fixture568(root);
+ for(const patch of [{tenantDigest:'0'.repeat(64)},{currentVersion:3},{stayDigest:'0'.repeat(64)},{expiresAtMs:now538-1},{grantDigest:'0'.repeat(64)}])assert.equal(ql568ReadCampPilot({...f.args,source:f.source(f.args.grant,patch)}).state,'HOLD');
+ assert.equal(ql568ReadCampPilot({...f.args,source:f.source(f.args.grant,{},key538())}).state,'HOLD');
+ const g=f.grant({deliveryDigest:f.args.grant.payload.faultDigest});assert.equal(ql568ReadCampPilot({...f.args,grant:g,source:f.source(g,{deliveryDigest:g.payload.deliveryDigest})}).state,'HOLD');
+ assert.equal(ql568ReadCampPilot({...f.args,supervised:false}).state,'HOLD');
+ }finally{fs.rmSync(root,{recursive:true,force:true})}
+});
