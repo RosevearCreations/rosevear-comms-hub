@@ -1157,3 +1157,27 @@ test('QL568 rejects wrong tenant, forged mapping, mismatched stay, duplicate fau
  assert.equal(ql568ReadCampPilot({...f.args,supervised:false}).state,'HOLD');
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });
+
+test('QL564 snapshots verified account link, identity scope and session expiry across async callbacks',async()=>{
+ const f=fixture564(),originalScope=structuredClone(f.args.scope),originalLink=structuredClone(f.args.link),expectedExpiry=f.session.expiresAtMs;
+ const r=await ql564PrepareMembership({...f.args,verifyBrowserSession:async()=>{
+  f.args.link.payload.linkRef='f'.repeat(64);
+  f.args.scope.brandDigest='f'.repeat(64);
+  return f.session;
+ },readMembership:async input=>{
+  assert.equal(input.linkRef,originalLink.payload.linkRef);
+  assert.equal(input.brandDigest,originalScope.brandDigest);
+  f.session.expiresAtMs=now538+60000;
+  return f.membership(input);
+ }});
+ assert.equal(r.state,'SOURCE_MEMBERSHIP_PROJECTION_READY',JSON.stringify(r));
+ assert.equal(r.projection.brand_digest,originalScope.brandDigest);
+ assert.equal(r.expiresAtMs,expectedExpiry);
+ assert.equal(r.projection.link_receipt_digest,hash538('sha256').update(canonical538(originalLink)).digest('hex'));
+ assert.equal(r.grantWritten,false);
+});
+test('QL564 denies a membership matching a mutated, rather than originally signed, account link',async()=>{
+ const f=fixture564();
+ const r=await ql564PrepareMembership({...f.args,verifyBrowserSession:async()=>{f.args.link.payload.linkRef='f'.repeat(64);return f.session},readMembership:async input=>f.membership(input,{linkRef:'f'.repeat(64)})});
+ assert.equal(r.state,'HOLD');
+});
