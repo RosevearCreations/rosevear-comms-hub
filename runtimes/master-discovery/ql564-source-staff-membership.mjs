@@ -25,14 +25,17 @@ async function bounded(fn,input){let timer;return await Promise.race([Promise.re
 export async function ql564PrepareMembership({scope,policy,link,verifyBrowserSession,readMembership,now=()=>Date.now()}={}){
  try{
   if(!exact(scope,SC)||!APPS.includes(scope.sourceApp)||!['tenantDigest','brandDigest','sourceSubjectDigest'].every(k=>hex(scope[k]))||!uuid(scope.userId)||!uuid(scope.sessionId)||!same(policy,scope,['sourceApp','tenantDigest','brandDigest'])||policy.linkPin===policy.sourcePin||typeof verifyBrowserSession!=='function'||typeof readMembership!=='function')return hold('EXACT_SOURCE_SCOPE_REQUIRED');
+  // Snapshot caller-owned values before awaiting adapters. Never allow a
+  // callback to change the already verified link, scope, or session expiry.
+  scope=structuredClone(scope);policy=structuredClone(policy);link=structuredClone(link);
   const lk=pin(policy.linkPublicKeyPem,policy.linkPin),sk=pin(policy.sourcePublicKeyPem,policy.sourcePin),start=now();
   if(!ms(start)||!signed(link,lk,L))return hold('SIGNED_ACCOUNT_LINK_REQUIRED');
   const l=link.payload;if(l.schema!=='rosevear.comms.ql564.account-link.v1'||!same(l,scope,SC)||!hex(l.linkRef)||!fresh(l,start)||l.authorityTransfer!==false)return hold('ACCOUNT_LINK_SCOPE_DENIED');
   // Trusted server adapter must validate the actual Auth token and session
   // (not a decoded JWT, browser metadata, or an email address).
-  const session=await bounded(verifyBrowserSession,{userId:scope.userId,sessionId:scope.sessionId}),checked=now();
+  const session=structuredClone(await bounded(verifyBrowserSession,{userId:scope.userId,sessionId:scope.sessionId})),checked=now();
   if(!exact(session,['userId','sessionId','verified','anonymous','expiresAtMs'])||!same(session,scope,['userId','sessionId'])||session.verified!==true||session.anonymous!==false||!ms(session.expiresAtMs)||!ms(checked)||checked<start||checked-start>4000||session.expiresAtMs<=checked||!fresh(l,checked))return hold('CURRENT_AUTH_SESSION_REQUIRED');
-  const challenge=randomBytes(32).toString('hex'),packet=await bounded(readMembership,{...scope,linkRef:l.linkRef,challenge}),end=now(),p=packet?.payload;
+  const challenge=randomBytes(32).toString('hex'),packet=structuredClone(await bounded(readMembership,{...scope,linkRef:l.linkRef,challenge})),end=now(),p=packet?.payload;
   if(!ms(end)||end<checked||end-checked>4000||session.expiresAtMs<=end||!fresh(l,end)||!signed(packet,sk,M)||p.schema!=='rosevear.comms.ql564.source-membership.v1'||!same(p,scope,SC)||p.linkRef!==l.linkRef||p.challenge!==challenge||!ms(p.membershipVersion)||!fresh(p,end)||p.issuedAtMs<checked||p.authorityTransfer!==false||!ROLES.includes(p.role)||typeof p.active!=='boolean')return hold('CURRENT_SIGNED_SOURCE_MEMBERSHIP_REQUIRED');
   const expiresAtMs=Math.min(l.expiresAtMs,session.expiresAtMs,p.expiresAtMs);
   return {...flags,state:p.active?'SOURCE_MEMBERSHIP_PROJECTION_READY':'SOURCE_MEMBERSHIP_REVOCATION_READY',projection:{source_app:scope.sourceApp,tenant_digest:scope.tenantDigest,brand_digest:scope.brandDigest,user_id:scope.userId,session_id:scope.sessionId,source_subject_digest:scope.sourceSubjectDigest,access_role:p.role,active:p.active,membership_version:p.membershipVersion,source_receipt_digest:dig(packet),link_receipt_digest:dig(link),verified_at:new Date(end).toISOString(),expires_at:new Date(expiresAtMs).toISOString()},expiresAtMs};
