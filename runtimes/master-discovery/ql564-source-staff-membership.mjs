@@ -41,3 +41,33 @@ export async function ql564PrepareMembership({scope,policy,link,verifyBrowserSes
   return {...flags,state:p.active?'SOURCE_MEMBERSHIP_PROJECTION_READY':'SOURCE_MEMBERSHIP_REVOCATION_READY',projection:{source_app:scope.sourceApp,tenant_digest:scope.tenantDigest,brand_digest:scope.brandDigest,user_id:scope.userId,session_id:scope.sessionId,source_subject_digest:scope.sourceSubjectDigest,access_role:p.role,active:p.active,membership_version:p.membershipVersion,source_receipt_digest:dig(packet),link_receipt_digest:dig(link),verified_at:new Date(end).toISOString(),expires_at:new Date(expiresAtMs).toISOString()},expiresAtMs};
  }catch{return hold('MEMBERSHIP_OR_SESSION_UNAVAILABLE')}
 }
+
+/** End-to-end trusted refresh: never accept a projection from a caller.
+ * The private, configured server client is the sole RPC transport.
+ * No QL503 access grant is issued and the browser cutover remains separate.
+ */
+const projectionMatches=(a,b)=>exact(a,Object.keys(b))&&Object.keys(b).every(k=>
+ ['verified_at','expires_at'].includes(k)?Date.parse(a[k])===Date.parse(b[k]):a[k]===b[k]);
+export async function ql564RefreshMembership({commitProjection,...args}={}){
+ if(typeof commitProjection!=='function')return hold('COMMITTED_PROJECTION_WRITER_REQUIRED');
+ const prepared=await ql564PrepareMembership(args);
+ if(!['SOURCE_MEMBERSHIP_PROJECTION_READY','SOURCE_MEMBERSHIP_REVOCATION_READY'].includes(prepared.state))return prepared;
+ try{
+  const p=structuredClone(prepared.projection),clock=args.now??(()=>Date.now());
+  const before=clock();
+  if(!ms(before)||before<Date.parse(p.verified_at)||before>=prepared.expiresAtMs)return hold('PROJECTION_EXPIRED_BEFORE_COMMIT');
+  const receipt=structuredClone(await bounded(commitProjection,structuredClone(p)));
+  const end=clock();
+  if(!ms(end)||end<Date.parse(p.verified_at)||end>=prepared.expiresAtMs||!exact(receipt,['state','projection'])||receipt.state!=='COMMITTED'||!projectionMatches(receipt.projection,p))return hold('COMMITTED_PROJECTION_READBACK_REQUIRED');
+  return {...flags,state:p.active?'SOURCE_MEMBERSHIP_COMMITTED':'SOURCE_MEMBERSHIP_REVOCATION_COMMITTED',projectionCommitted:true,expiresAtMs:prepared.expiresAtMs};
+ }catch{return hold('COMMITTED_PROJECTION_UNAVAILABLE')}
+}
+/** Bind a preconfigured private Supabase service client; never import into app/. */
+export function ql564ProjectionCommitter(client){
+ if(!client||typeof client.rpc!=='function')throw Error('QL564_PRIVATE_CLIENT_REQUIRED');
+ return async projection=>{
+  const {data,error}=await client.rpc('ql564_commit_source_membership',{p_projection:projection});
+  if(error)throw Error('QL564_COMMIT_REJECTED');
+  return data;
+ };
+}
