@@ -4,3 +4,6 @@ Actual read-only inspection of Comms Supabase project rosevearcreations Project 
 
 
 Dec 13 correction: both candidate CI runs rejected the two new browser table reads under QL171. No allowlist change or gate bypass. Production app now contains only a pure display-role intersection helper with negative tests; the actual proposed read adapter is retained as a non-executable staged reference under database/proposals. Deployment, enrollment and reviewed query boundary remain outstanding.
+
+
+Dec 16 corrective maintenance (not a numbered build): split service-only storage and commit RPC from browser RLS cutover. Atomic per-session source revision comparison, stale denial, equal-version conflict revocation, immutable brand/subject, and exact committed readback. The service-only storage definition grants no authenticated/anonymous access and leaves existing QL503 untouched. Private `ql564RefreshMembership` verifies signed source/link/session before calling the writer. PostgreSQL regression runs against a disposable CI database; Node regression covers refused and mismatched receipts. No source adapter enrollment, browser allowlist change, customer sends, or live database cutover is implied by CI. Full source integration remains separately required.

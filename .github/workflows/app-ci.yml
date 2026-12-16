@@ -11,6 +11,15 @@ permissions:
 jobs:
   app-build:
     runs-on: ubuntu-latest
+    services:
+      ql564db:
+        image: postgres:17
+        env:
+          POSTGRES_DB: ql564_ci
+          POSTGRES_PASSWORD: ql564_ci_only
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ql564_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     defaults:
       run:
         working-directory: app
@@ -26,6 +35,9 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - name: Parse Cloudflare Worker entrypoint
         run: node --check ../worker/build432-sysop-telemetry.js
+      - name: QL564 private membership writer — isolated PostgreSQL commitment and denial checks
+        working-directory: .
+        run: cat database/tests/ql564-ci-fixture.sql database/proposals/ql564_source_staff_projection_storage.sql database/tests/ql564-projection-writer.sql | docker exec -i ${{ job.services.ql564db.id }} psql -U postgres -d ql564_ci -v ON_ERROR_STOP=1
       - name: Run unchanged fail-closed release gates (QL-336A)
         run: bash ../scripts/ql336a-required-gates.sh
       - name: Verify QL-482 private case-read and independent Yard Workers review
