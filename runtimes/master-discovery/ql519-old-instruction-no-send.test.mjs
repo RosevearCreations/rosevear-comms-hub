@@ -1181,3 +1181,29 @@ test('QL564 denies a membership matching a mutated, rather than originally signe
  const r=await ql564PrepareMembership({...f.args,verifyBrowserSession:async()=>{f.args.link.payload.linkRef='f'.repeat(64);return f.session},readMembership:async input=>f.membership(input,{linkRef:'f'.repeat(64)})});
  assert.equal(r.state,'HOLD');
 });
+
+import {ql564RefreshMembership,ql564ProjectionCommitter} from './ql564-source-staff-membership.mjs';
+test('QL564 commits only verified membership and requires the exact committed receipt',async()=>{
+ const f=fixture564(),writes=[];
+ const commit=ql564ProjectionCommitter({rpc:async(name,args)=>{
+  assert.equal(name,'ql564_commit_source_membership');writes.push(structuredClone(args.p_projection));
+  return {data:{state:'COMMITTED',projection:args.p_projection},error:null};
+ }});
+ const result=await ql564RefreshMembership({...f.args,commitProjection:commit});
+ assert.equal(result.state,'SOURCE_MEMBERSHIP_COMMITTED');assert.equal(result.projectionCommitted,true);
+ assert.equal(result.grantWritten,false);assert.equal(result.canSend,false);assert.equal(writes.length,1);
+ assert.equal(writes[0].source_app,'icamp');assert.equal(writes[0].active,true);
+ const invalid=await ql564RefreshMembership({...f.args,verifyBrowserSession:async()=>({...f.session,verified:false}),commitProjection:commit});
+ assert.equal(invalid.state,'HOLD');assert.equal(writes.length,1);
+ const revoked=await ql564RefreshMembership({...f.args,readMembership:async i=>f.membership(i,{active:false,membershipVersion:2}),commitProjection:commit});
+ assert.equal(revoked.state,'SOURCE_MEMBERSHIP_REVOCATION_COMMITTED');assert.equal(writes[1].active,false);
+});
+test('QL564 rejects stale, conflicting, cross-scope and expired committed results',async()=>{
+ const f=fixture564();
+ for(const state of ['STALE','CONFLICT'])assert.equal((await ql564RefreshMembership({...f.args,commitProjection:async()=>({state,projection:null})})).state,'HOLD');
+ assert.equal((await ql564RefreshMembership({...f.args,commitProjection:async p=>({state:'COMMITTED',projection:{...p,brand_digest:'f'.repeat(64)}})})).state,'HOLD');
+ let t=now538;
+ const expired=await ql564RefreshMembership({...f.args,now:()=>t,commitProjection:async p=>{t=now538+5000;return {state:'COMMITTED',projection:p}}});
+ assert.equal(expired.state,'HOLD');assert.equal(expired.grantWritten,false);
+ assert.equal((await ql564RefreshMembership({...f.args,commitProjection:ql564ProjectionCommitter({rpc:async()=>({error:new Error('unavailable')})})})).state,'HOLD');
+});
