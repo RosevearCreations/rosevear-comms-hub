@@ -71,7 +71,7 @@ const appRequire=createRequire(new URL('../../app/package.json',import.meta.url)
 test('QL573 DOM skip link reaches named message and exposes localized headings',async t=>{
  let JSDOM;
  try {({JSDOM}=appRequire('jsdom'))}catch(err){
-  if(process.env.CI||err.code!=='MODULE_NOT_FOUND')throw err;
+  if(process.env.GITHUB_JOB==='app-build'||err.code!=='MODULE_NOT_FOUND')throw err;
   return t.skip('Install app dependencies to exercise DOM');
  }
  for(const lang of ['en-CA','fr-CA'])for(const audience of ['customer','operator']){
