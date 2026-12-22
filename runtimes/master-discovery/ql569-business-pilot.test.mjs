@@ -49,6 +49,11 @@ function pilot(t,app,events){
       notices.push({kind,role,eventRef,version,recordDigest,recipientDigest:dig538(['recipient',role])});
     }
   } finally {q.close()}
+  if(app==='rosiedazzlers') for(const n of notices){
+    Object.assign(n,{sessionDigest:dig538(['session',n.role]),sessionStatus:'ACTIVE',sessionExpiresAtMs:now538+8000});
+    if(n.kind==='PRIVATE_PHOTO_LINK') Object.assign(n,{linkDigest:dig538('private-photo'),linkStatus:'PRIVATE',
+      linkExpiresAtMs:now538+2000,audienceDigest:n.recipientDigest});
+  }
   function args(list=notices,patch={}){
     const shared={...f.args.scope,caseDigest:dig538('case'),noticesDigest:dig538(list),
       issuedAtMs:now538,expiresAtMs:now538+5000,customerDataIncluded:false,authorityTransfer:false};
@@ -92,4 +97,22 @@ function pilot(t,app,events){
 
 test('QL569 synthetic YW appointment, weather revision and cancellation for customer and crew',t=>{
   pilot(t,'yw',['APPOINTMENT','WEATHER_RESCHEDULE','CANCELLATION'].flatMap(k=>[[k,'customer'],[k,'crew']]));
+});
+
+test('QL570 synthetic booking, quote, private photograph and handover require distinct scoped sessions',t=>{
+  const {args,notices}=pilot(t,'rosiedazzlers',[
+    ['BOOKING_CHANGE','customer'],['BOOKING_CHANGE','detailer'],['QUOTE','customer'],
+    ['PRIVATE_PHOTO_LINK','customer'],['HANDOVER','detailer'],['HANDOVER','customer']
+  ]);
+  for(const patch of [{sessionStatus:'REVOKED'},{sessionExpiresAtMs:now538},{linkExpiresAtMs:now538},
+      {linkStatus:'PUBLIC'},{audienceDigest:notices[1].recipientDigest},{url:'synthetic'}]){
+    const list=structuredClone(notices);
+    Object.assign(list[3],patch);
+    assert.equal(read(args(list)).state,'HOLD');
+  }
+  const shared=notices.map(n=>({...n,sessionDigest:notices[0].sessionDigest}));
+  assert.equal(read(args(shared)).state,'HOLD');
+  let clock=now538;
+  assert.equal(read({...args(),now:()=>clock+=1100}).state,'HOLD');
+  assert.ok(!JSON.stringify(read(args())).includes(notices[3].linkDigest));
 });
