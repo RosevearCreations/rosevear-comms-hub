@@ -1207,3 +1207,5 @@ test('QL564 rejects stale, conflicting, cross-scope and expired committed result
  assert.equal(expired.state,'HOLD');assert.equal(expired.grantWritten,false);
  assert.equal((await ql564RefreshMembership({...f.args,commitProjection:ql564ProjectionCommitter({rpc:async()=>({error:new Error('unavailable')})})})).state,'HOLD');
 });
+
+import './ql569-business-pilot.test.mjs';
