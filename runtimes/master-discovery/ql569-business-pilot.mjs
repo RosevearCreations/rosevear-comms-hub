@@ -27,6 +27,10 @@ function safeFile(root){
 }
 
 const plans = {
+  devilndove: [
+    ['COMMISSION_QUOTE','customer'], ['DEPOSIT_NOTICE','customer'],
+    ['PROGRESS','customer'], ['PICKUP','customer']
+  ],
   rosiedazzlers: [
     ['BOOKING_CHANGE','customer'], ['BOOKING_CHANGE','detailer'],
     ['QUOTE','customer'], ['PRIVATE_PHOTO_LINK','customer'],
@@ -60,6 +64,8 @@ function readNotice(db, scope, notice, at, seen) {
         !ms(r.observed_at_ms) || r.observed_at_ms>at ||
         r.preceding_digest!==(i ? receipts[0].receipt_digest : null) ||
         r.observed_at_ms<receipts[0].observed_at_ms) throw Error('Receipt mismatch');
+    if (notice.kind==='DEPOSIT_NOTICE' && r.observed_at_ms<notice.approvedAtMs)
+      throw Error('Premature deposit notice');
     for (const key of ['packet_digest','receipt_digest','event_digest']) {
       const value = r[key];
       if (!hex(value) || seen.has(value)) throw Error('Duplicate event');
@@ -83,6 +89,17 @@ function validSessionHistory(notices, at) {
         n.audienceDigest!==n.recipientDigest)) return false;
   }
   return sessions.get('customer').sessionDigest!==sessions.get('detailer').sessionDigest;
+}
+
+// Order revision is independent of delivery sequence. Only a current approval
+// for this exact quote and customer can accompany a deposit notice.
+function validCommission(notices, issuedAt) {
+  const [quote,deposit] = notices;
+  return ms(quote.orderRevision) && notices.every(n=>n.orderRevision===quote.orderRevision) &&
+    deposit.decision==='APPROVED' && deposit.approvedRevision===quote.orderRevision &&
+    deposit.approvedQuoteDigest===quote.recordDigest && deposit.approverDigest===quote.recipientDigest &&
+    hex(deposit.approvalReceiptDigest) && !notices.some(n=>n.recordDigest===deposit.approvalReceiptDigest) &&
+    ms(deposit.approvedAtMs) && deposit.approvedAtMs<=issuedAt;
 }
 
 export function readBusinessPilot(input={}) {
@@ -121,6 +138,11 @@ export function readBusinessPilot(input={}) {
         fields.push('sessionDigest','sessionExpiresAtMs','sessionStatus');
         if (kind==='PRIVATE_PHOTO_LINK') fields.push('linkDigest','linkStatus','linkExpiresAtMs','audienceDigest');
       }
+      if (scope.sourceApp==='devilndove') {
+        fields.push('orderRevision');
+        if (kind==='DEPOSIT_NOTICE') fields.push('decision','approvedRevision','approvedQuoteDigest',
+          'approverDigest','approvalReceiptDigest','approvedAtMs');
+      }
       if (!exact(n,fields) ||
           n.kind!==kind || n.role!==role || n.version!==version ||
           ![n.eventRef,n.recipientDigest,n.recordDigest].every(hex) || records.has(n.recordDigest) ||
@@ -131,6 +153,8 @@ export function readBusinessPilot(input={}) {
     }
     for (const k of ['eventRef','recipientDigest'])
       if (new Set([...roles.values()].map(n=>n[k])).size!==roles.size) return hold('ROLE_COLLISION');
+    if (scope.sourceApp==='devilndove' && !validCommission(notices,s.issuedAtMs))
+      return hold('CURRENT_QUOTE_APPROVAL_REQUIRED');
     const rosie=scope.sourceApp==='rosiedazzlers';
     if (rosie && !validSessionHistory(notices,at)) return hold('SESSION_OR_PHOTO_SCOPE');
     db = new DatabaseSync(safeFile(root),{readOnly:true});
