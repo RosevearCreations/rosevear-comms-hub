@@ -49,3 +49,37 @@ export async function ql553ReadAnalytics({scope,policy,grant,fromMs,toMs,readSam
   return {...flags,state:'SCOPED_ANALYTICS_REVIEW_ONLY',sourceApp:scope.sourceApp,tenantDigest:scope.tenantDigest,brandDigest:scope.brandDigest,sourceRevision:p.sourceRevision,fromMs,toMs,coverage:p.coverage,empty:total.attempts===0,duplicatesCollapsed,summary:finish(total),providers:[...groups.values()].sort((a,b)=>(a.providerRef+':'+a.channel).localeCompare(b.providerRef+':'+b.channel)).map(x=>({providerRef:x.providerRef,channel:x.channel,...finish(x.stats)})),evidenceDigest:dig(packet),expiresAtMs:Math.min(g.expiresAtMs,p.expiresAtMs)};
  }catch{return hold('PRIVATE_ANALYTICS_UNAVAILABLE_OR_INVALID')}
 }
+
+// QL578: ask the separately enrolled AI Data Platform for its committed
+// digest without sending it the expected answer or any provider line items.
+const CENTRAL=['schema',...SCOPE,'challenge','fromMs','toMs','sourceRevision','aggregateDigest',
+ 'receiptRef','issuedAtMs','expiresAtMs','customerDataIncluded','authorityTransfer'];
+export async function ql578ReconcileCosts({scope,policy,grant,fromMs,toMs,readSamples,readCentral,now=Date.now}={}){
+ try{
+  ({scope,policy,grant}=structuredClone({scope,policy,grant}));
+  if(new Set([policy.centralPin,policy.accessPin,policy.sourcePin,policy.costPin]).size!==4)
+   return hold('INDEPENDENT_CENTRAL_PIN_REQUIRED');
+  const key=pin(policy.centralPublicKeyPem,policy.centralPin);
+  const local=await ql553ReadAnalytics({scope,policy,grant,fromMs,toMs,now,
+   readSamples:async x=>structuredClone(await readSamples(structuredClone(x)))});
+  if(!local.summary)return local;
+  const {sourceRevision,coverage,summary,providers}=local;
+  const challenge=randomBytes(32).toString('hex'),start=now();
+  if(!ms(start)||start>=local.expiresAtMs)return hold('STALE_ANALYTICS');
+  let timer;
+  const packet=structuredClone(await Promise.race([
+   Promise.resolve(readCentral({...scope,challenge,fromMs,toMs,sourceRevision})),
+   new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('deadline')),5000)})
+  ]).finally(()=>clearTimeout(timer)));
+  const p=packet.payload,end=now();
+  if(!ms(end)||end<start||end-start>5000||end>=local.expiresAtMs||!signed(packet,key,CENTRAL)||
+   p.schema!=='rosevear.aidp.ql578.committed-analytics.v1'||!same(p,scope,SCOPE)||!privacy(p)||
+   p.sourceRevision!==sourceRevision||p.challenge!==challenge||p.fromMs!==fromMs||p.toMs!==toMs||
+   !hex(p.receiptRef)||!fresh(p,end)||p.issuedAtMs<start)return hold('CENTRAL_ANALYTICS_UNVERIFIED');
+  const aggregateDigest=dig({scope,sourceRevision,fromMs,toMs,coverage,summary,providers});
+  if(p.aggregateDigest!==aggregateDigest)return hold('CENTRAL_TOTALS_DIFFER');
+  return {...local,state:coverage==='COMPLETE'&&!local.empty&&summary.missingCost===0?
+   'MATCHED_RETURNED_COSTS':'MATCHED_PARTIAL_OR_EMPTY',aggregateDigest,receiptRef:p.receiptRef,
+   expiresAtMs:Math.min(local.expiresAtMs,p.expiresAtMs)};
+ }catch{return hold('CENTRAL_READ_UNAVAILABLE')}
+}
