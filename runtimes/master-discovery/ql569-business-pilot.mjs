@@ -27,6 +27,11 @@ function safeFile(root){
 }
 
 const plans = {
+  rosiedazzlers: [
+    ['BOOKING_CHANGE','customer'], ['BOOKING_CHANGE','detailer'],
+    ['QUOTE','customer'], ['PRIVATE_PHOTO_LINK','customer'],
+    ['HANDOVER','detailer'], ['HANDOVER','customer']
+  ],
   yw: [
     ['APPOINTMENT', 'customer'], ['APPOINTMENT', 'crew'],
     ['WEATHER_RESCHEDULE', 'customer'], ['WEATHER_RESCHEDULE', 'crew'],
@@ -64,6 +69,22 @@ function readNotice(db, scope, notice, at, seen) {
   return ['QUEUED','ACCEPTED','DELIVERED'][receipts.length];
 }
 
+// The enrolled access and source signers co-bind the two session references,
+// audience and link lifetime through noticesDigest. Never return link material.
+function validSessionHistory(notices, at) {
+  const sessions = new Map();
+  for (const n of notices) {
+    if (!hex(n.sessionDigest) || !ms(n.sessionExpiresAtMs) || n.sessionExpiresAtMs<=at ||
+        n.sessionStatus!=='ACTIVE' || (sessions.has(n.role) &&
+        !same(n,sessions.get(n.role),['sessionDigest','sessionExpiresAtMs']))) return false;
+    sessions.set(n.role,n);
+    if (n.kind==='PRIVATE_PHOTO_LINK' && (!hex(n.linkDigest) || n.linkStatus!=='PRIVATE' ||
+        !ms(n.linkExpiresAtMs) || n.linkExpiresAtMs<=at || n.linkExpiresAtMs>n.sessionExpiresAtMs ||
+        n.audienceDigest!==n.recipientDigest)) return false;
+  }
+  return sessions.get('customer').sessionDigest!==sessions.get('detailer').sessionDigest;
+}
+
 export function readBusinessPilot(input={}) {
   let db;
   try {
@@ -95,7 +116,12 @@ export function readBusinessPilot(input={}) {
     for (const [i,[kind,role]] of plan.entries()) {
       const n = notices[i];
       const version = 1+(roles.get(role)?.version ?? 0);
-      if (!exact(n,['kind','role','version','eventRef','recipientDigest','recordDigest']) ||
+      const fields=['kind','role','version','eventRef','recipientDigest','recordDigest'];
+      if (scope.sourceApp==='rosiedazzlers') {
+        fields.push('sessionDigest','sessionExpiresAtMs','sessionStatus');
+        if (kind==='PRIVATE_PHOTO_LINK') fields.push('linkDigest','linkStatus','linkExpiresAtMs','audienceDigest');
+      }
+      if (!exact(n,fields) ||
           n.kind!==kind || n.role!==role || n.version!==version ||
           ![n.eventRef,n.recipientDigest,n.recordDigest].every(hex) || records.has(n.recordDigest) ||
           (roles.has(role) && !same(n,roles.get(role),['eventRef','recipientDigest'])))
@@ -105,6 +131,8 @@ export function readBusinessPilot(input={}) {
     }
     for (const k of ['eventRef','recipientDigest'])
       if (new Set([...roles.values()].map(n=>n[k])).size!==roles.size) return hold('ROLE_COLLISION');
+    const rosie=scope.sourceApp==='rosiedazzlers';
+    if (rosie && !validSessionHistory(notices,at)) return hold('SESSION_OR_PHOTO_SCOPE');
     db = new DatabaseSync(safeFile(root),{readOnly:true});
     db.exec('PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; BEGIN;');
     const id=db.prepare('SELECT * FROM identity WHERE id=1').get();
@@ -118,7 +146,7 @@ export function readBusinessPilot(input={}) {
     const seen = new Set();
     const steps = notices.map(n=>({kind:n.kind,role:n.role,status:readNotice(db,scope,n,at,seen)}));
     const end=now();
-    if (end<at || !fresh(g,end) || !fresh(s,end)) return hold('EXPIRED');
+    if ((rosie && !validSessionHistory(notices,end)) || end<at || !fresh(g,end) || !fresh(s,end)) return hold('EXPIRED');
     return {...flags,steps,state:steps.every(x=>x.status==='DELIVERED')?'DELIVERY_HISTORY_COMPLETE':'INCOMPLETE'};
   } catch { return hold('INVALID_OR_UNAVAILABLE'); }
   finally { db?.close(); }
