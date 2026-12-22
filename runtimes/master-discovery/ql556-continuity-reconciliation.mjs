@@ -70,3 +70,51 @@ export async function ql556ReviewContinuity({scope,policy,authorization,backup,r
   return {...flags,state:'CONTINUITY_PLAN_REVIEW_ONLY',plan,planDigest,backupAgeMsAtReview:last-b.capturedAtMs,checkpointGap:l.checkpoint-b.checkpoint,unresolved:plan.filter(x=>x.action.startsWith('HOLD_')).length,reviewRequired:plan.filter(x=>x.action==='REVIEW_UNSENT_NO_DISPATCH').length,backupEvidenceDigest:backupDigest,ledgerEvidenceDigest:dig(packet),witnessEvidenceDigest:dig(receipt),expiresAtMs:Math.min(expiry,w.expiresAtMs)};
  }catch{return hold('RECOVERY_EVIDENCE_CONFLICT_OR_UNAVAILABLE')}
 }
+
+import {DatabaseSync} from 'node:sqlite';
+import {performance} from 'node:perf_hooks';
+
+// Reconstruct only the non-sensitive, verified metadata in a fresh memory
+// database. There is deliberately no disk destination or dispatch adapter.
+export async function ql580RestoreDrill({scope,policy,authorization,backup,readCommitted,reviewPlan,now=Date.now}={}){
+ const started=performance.now();
+ let db,ledger,witness;
+ try{
+  ({scope,policy,authorization,backup}=structuredClone({scope,policy,authorization,backup}));
+  const start=now();
+  const reviewed=await ql556ReviewContinuity({scope,policy,authorization,backup,now,
+   readCommitted:async x=>ledger=structuredClone(await readCommitted(structuredClone(x))),
+   reviewPlan:async x=>witness=structuredClone(await reviewPlan(structuredClone(x)))});
+  if(reviewed.state!=='CONTINUITY_PLAN_REVIEW_ONLY')return reviewed;
+  const b=backup.payload,l=ledger.payload;
+  db=new DatabaseSync(':memory:');
+  db.exec(`PRAGMA trusted_schema=OFF;
+   CREATE TABLE restored(eventRef TEXT PRIMARY KEY,version INTEGER NOT NULL,contentDigest TEXT NOT NULL,
+    idempotencyDigest TEXT UNIQUE NOT NULL,state TEXT NOT NULL,receiptDigest TEXT UNIQUE,
+    sequence INTEGER UNIQUE NOT NULL) STRICT;
+   CREATE TABLE attempts(idempotencyDigest TEXT PRIMARY KEY, disposition TEXT NOT NULL) STRICT;
+   BEGIN;`);
+  const insert=db.prepare('INSERT INTO restored VALUES(?,?,?,?,?,?,?)');
+  for(const row of b.rows)insert.run(...ROW.map(k=>row[k]));
+  const restoreMs=performance.now()-started;
+  const restored=db.prepare('SELECT * FROM restored ORDER BY sequence').all().map(r=>({...r}));
+  if(dig(restored)!==dig([...b.rows].sort((x,y)=>x.sequence-y.sequence)))throw Error('restore');
+  const plan=reconcile({...b,rows:restored},l);
+  if(dig(plan)!==dig(reviewed.plan))throw Error('plan');
+  const decisions=new Map(plan.map(x=>[x.eventRef,x.action]));
+  const write=db.prepare('INSERT INTO attempts VALUES(?,?) ON CONFLICT DO NOTHING');
+  const rows=new Map([...restored,...l.rows].map(r=>[r.eventRef,r]));
+  for(const r of rows.values())if(write.run(r.idempotencyDigest,decisions.get(r.eventRef)).changes!==1)throw Error('collision');
+  db.exec('COMMIT');
+  for(const r of rows.values())if(write.run(r.idempotencyDigest,decisions.get(r.eventRef)).changes)throw Error('duplicate');
+  db.exec('PRAGMA query_only=ON');
+  const end=now();
+  if(!ms(start)||!ms(end)||end<start||end>=Math.min(authorization.payload.expiresAtMs,
+    l.expiresAtMs,witness.payload.expiresAtMs)||b.capturedAtMs>start)throw Error('expired');
+  return {...reviewed,state:'ISOLATED_RESTORE_RECONCILED',restoredCount:restored.length,
+    reconciledCount:rows.size,duplicateClaimsBlocked:rows.size,dispatchCount:0,
+    drillElapsedMs:performance.now()-started,restoreThroughInsertMs:restoreMs,
+    snapshotAgeAtStartMs:start-b.capturedAtMs};
+ }catch{return hold('ISOLATED_RESTORE_FAILED')}
+ finally{db?.close()}
+}
