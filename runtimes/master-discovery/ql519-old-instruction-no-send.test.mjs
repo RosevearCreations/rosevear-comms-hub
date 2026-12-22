@@ -1213,3 +1213,4 @@ import './ql572-preferences.test.mjs';
 import './ql573-localized-preview.test.mjs';
 import './ql574-retrieval.test.mjs';
 import './ql575-inbox.test.mjs';
+import './ql576-review-offer.test.mjs';
