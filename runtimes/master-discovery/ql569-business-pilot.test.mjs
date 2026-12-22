@@ -54,6 +54,11 @@ function pilot(t,app,events){
     if(n.kind==='PRIVATE_PHOTO_LINK') Object.assign(n,{linkDigest:dig538('private-photo'),linkStatus:'PRIVATE',
       linkExpiresAtMs:now538+2000,audienceDigest:n.recipientDigest});
   }
+  if(app==='devilndove'){
+    for(const n of notices) n.orderRevision=7;
+    Object.assign(notices[1],{decision:'APPROVED',approvedRevision:7,approvedQuoteDigest:notices[0].recordDigest,
+      approverDigest:notices[0].recipientDigest,approvalReceiptDigest:dig538('approval'),approvedAtMs:now538});
+  }
   function args(list=notices,patch={}){
     const shared={...f.args.scope,caseDigest:dig538('case'),noticesDigest:dig538(list),
       issuedAtMs:now538,expiresAtMs:now538+5000,customerDataIncluded:false,authorityTransfer:false};
@@ -115,4 +120,19 @@ test('QL570 synthetic booking, quote, private photograph and handover require di
   let clock=now538;
   assert.equal(read({...args(),now:()=>clock+=1100}).state,'HOLD');
   assert.ok(!JSON.stringify(read(args())).includes(notices[3].linkDigest));
+});
+
+test('QL571 synthetic commission approval is bound to the current quote before a deposit notice',t=>{
+  const {args,notices}=pilot(t,'devilndove',
+    ['COMMISSION_QUOTE','DEPOSIT_NOTICE','PROGRESS','PICKUP'].map(k=>[k,'customer']));
+  for(const patch of [{approvedRevision:6},{decision:'DECLINED'},{approvedQuoteDigest:notices[2].recordDigest},
+      {approverDigest:dig538('other')},{approvedAtMs:now538+1},{approvalReceiptDigest:null},{payment:true}]){
+    const list=structuredClone(notices);
+    Object.assign(list[1],patch);
+    assert.equal(read(args(list)).state,'HOLD');
+  }
+  const stale=structuredClone(notices);
+  stale[3].orderRevision++;
+  assert.equal(read(args(stale)).state,'HOLD');
+  assert.equal(read(args()).financialWrites,false);
 });
