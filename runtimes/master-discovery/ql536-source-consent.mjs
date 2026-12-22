@@ -61,7 +61,7 @@ export async function ql536ReviewCurrentConsent({request,phase,policy,sourcePubl
   if(!['SOURCE_REVIEWED_SERVICE_BASIS','SOURCE_REVIEWED_EXPRESS_CONSENT'].includes(p.basis)||
    !H.test(p.evidenceDigest??'')||!ms(p.consentExpiresAtMs)||p.consentExpiresAtMs<=end)
     return hold('CURRENT_CONSENT_BASIS_AND_EXPIRY_REQUIRED');
-  return {state:'SOURCE_CONSENT_PRECHECK_ONLY',phase,consentVersion:p.consentVersion,
+  return {state:'SOURCE_CONSENT_PRECHECK_ONLY',phase,consentVersion:p.consentVersion,expiresAtMs:Math.min(p.expiresAtMs,p.consentExpiresAtMs),
    evidenceSha256:hash(canonicalize(response)),canSend:false,customerWrites:false,consentGranted:false};
  }catch{return hold('SOURCE_CONSENT_READ_UNAVAILABLE_OR_INVALID')}
 }

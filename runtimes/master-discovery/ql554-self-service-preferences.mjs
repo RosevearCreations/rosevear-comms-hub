@@ -63,9 +63,10 @@ export async function ql554ReviewSendPreference({scope,policy,request,phase,cons
   const consent=await ql536ReviewCurrentConsent({request,phase,policy:consentPolicy,sourcePublicKeyPem:policy.sourcePublicKeyPem,readCurrent,now});
   if(consent.state!=='SOURCE_CONSENT_PRECHECK_ONLY')return hold('SOURCE_CONSENT_VETO');
   const {p,evidenceDigest}=await current(scope,policy,readPreferences,now),end=now();
+  if(!ms(end)||!ms(consent.expiresAtMs)||end>=consent.expiresAtMs)return hold('SOURCE_CONSENT_EXPIRED');
   if(!fresh(p,end)||p.globalUnsubscribe||p.channels.find(r=>r.channel===request.channel)?.choice!=='OPT_IN')return hold('UNSUBSCRIBED_OR_PREFERENCE_UNKNOWN');
   if(quietNow(p.quiet,end))return hold('QUIET_PERIOD');
-  return {...flags,state:'SOURCE_PREFERENCE_PRECHECK_ONLY',phase,preferenceVersion:p.preferenceVersion,consentVersion:consent.consentVersion,evidenceDigest,consentEvidenceDigest:consent.evidenceSha256,expiresAtMs:p.expiresAtMs};
+  return {...flags,state:'SOURCE_PREFERENCE_PRECHECK_ONLY',phase,preferenceVersion:p.preferenceVersion,consentVersion:consent.consentVersion,evidenceDigest,consentEvidenceDigest:consent.evidenceSha256,expiresAtMs:Math.min(p.expiresAtMs,consent.expiresAtMs)};
  }catch{return hold('PRIVATE_PREFERENCE_EVIDENCE_UNAVAILABLE_OR_INVALID')}
 }
 
