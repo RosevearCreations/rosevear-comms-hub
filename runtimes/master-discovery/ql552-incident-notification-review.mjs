@@ -77,3 +77,49 @@ export async function ql552ReviewIncidents({scope,policy,grant,readIncidents,now
   return {...flags,state:'INTERNAL_INCIDENT_REVIEW_ONLY',sourceApp:scope.sourceApp,sourceRevision:p.sourceRevision,expiresAtMs:Math.min(g.expiresAtMs,p.expiresAtMs),evidenceDigest:dig(packet),incidents,counts:{visible:incidents.length,duplicatesCollapsed:duplicates,ackOverdue:incidents.filter(i=>i.state==='ACK_OVERDUE_ESCALATION_REVIEW').length}};
  }catch{return hold('PRIVATE_INCIDENT_EVIDENCE_UNAVAILABLE_OR_INVALID')}
 }
+
+const WITNESS=['schema',...SC,'challenge','incidentRef','episodeRef','version','observationDigest',
+ 'recoveryReceiptRef','observedAtMs','outcome','issuedAtMs','expiresAtMs','customerDataIncluded','authorityTransfer'];
+
+// Independent observer must recheck the same incident after central recovery.
+// Returning this record does not close an incident or initiate a device action.
+export async function ql579ReadRecovery({scope,policy,grant,incidentRef,readIncidents,readWitness,now=Date.now}={}){
+ try{
+  ({scope,policy,grant}=structuredClone({scope,policy,grant}));
+  if(!hex(incidentRef)||new Set(['access','source','delivery','ack','central','witness']
+    .map(role=>policy[role+'Pin'])).size!==6)return hold('INDEPENDENT_OBSERVER_REQUIRED');
+  const key=pin(policy.witnessPublicKeyPem,policy.witnessPin);
+  let packet;
+  const review=await ql552ReviewIncidents({scope,policy,grant,now,readIncidents:async x=>{
+    packet=structuredClone(await readIncidents(structuredClone(x)));
+    return packet;
+  }});
+  const record=review.incidents?.find(x=>x.incidentRef===incidentRef);
+  if(!record||record.state!=='CENTRAL_RECOVERY_CLAIM_REVIEW_ONLY'||
+    !record.operatorAckAttestationVerified||!record.recipientReceiptVerified)
+    return hold('DELIVERY_ACK_AND_RECOVERY_REQUIRED');
+  const row=packet.payload.incidents.find(x=>x.incidentRef===incidentRef);
+  const ack=row.ackReceipt.payload, recovery=row.recoveryReceipt.payload;
+  if(recovery.occurredAtMs<ack.occurredAtMs||recovery.occurredAtMs<row.observedAtMs||
+     (ack.occurredAtMs>row.ackDueAtMs&&row.escalationCustody!=='RECORDED')||
+     !['NONE','RECORDED'].includes(row.escalationCustody))return hold('RECONCILE_ESCALATION_OR_ORDER');
+  const start=now(),challenge=randomBytes(32).toString('hex');
+  if(!ms(start)||start>=review.expiresAtMs)return hold('EXPIRED_INCIDENT');
+  const query={...scope,challenge,incidentRef,episodeRef:row.episodeRef,version:row.version};
+  let timer;
+  const proof=structuredClone(await Promise.race([
+   Promise.resolve(readWitness({...query})),
+   new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('deadline')),5000)})
+  ]).finally(()=>clearTimeout(timer)));
+  const w=proof.payload,end=now();
+  if(!ms(end)||end<start||end-start>5000||end>=review.expiresAtMs||!signed(proof,key,WITNESS)||
+     w.schema!=='rosevear.comms.ql579.recovery-witness.v1'||!same(w,query,Object.keys(query))||
+     w.recoveryReceiptRef!==recovery.receiptRef||w.observationDigest!==row.observationDigest||
+     !ms(w.observedAtMs)||w.observedAtMs<start||w.observedAtMs<recovery.occurredAtMs||
+     w.observedAtMs>w.issuedAtMs||!fresh(w,end)||w.outcome!=='RECOVERED'||!privacy(w))
+    return hold('RECOVERY_WITNESS_DENIED');
+  return {...flags,state:'RECOVERY_RECEIPTS_MATCHED',incidentRef,version:row.version,
+   escalation:row.escalationCustody,ackReceiptRef:ack.receiptRef,recoveryReceiptRef:recovery.receiptRef,
+   evidenceDigest:review.evidenceDigest,witnessDigest:dig(proof),expiresAtMs:Math.min(w.expiresAtMs,review.expiresAtMs)};
+ }catch{return hold('PRIVATE_RECOVERY_UNAVAILABLE')}
+}
