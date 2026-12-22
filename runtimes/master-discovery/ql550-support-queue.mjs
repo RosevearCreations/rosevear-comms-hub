@@ -38,13 +38,14 @@ function caseValid(c,p,g){
  */
 export async function ql550ReadSupportQueue({scope,policy,grant,readQueue,now=()=>Date.now()}={}){
  try{
+  ({scope,policy,grant}=structuredClone({scope,policy,grant}));
   if(!exact(scope,SC)||!APPS.includes(scope.sourceApp)||!hex(scope.tenantDigest)||!hex(scope.operatorDigest)||!policy||policy.sourceApp!==scope.sourceApp||policy.tenantDigest!==scope.tenantDigest||!(/^[a-f0-9]{40}$/.test(policy.sourceRevision??''))||policy.sourcePin===policy.accessPin||typeof readQueue!=='function')return deny('EXACT_QUEUE_SCOPE_REQUIRED');
   const source=pin(policy.sourcePublicKeyPem,policy.sourcePin),access=pin(policy.accessPublicKeyPem,policy.accessPin),start=now();
   if(!ms(start)||!signed(grant,access,G))return deny('INDEPENDENT_QUEUE_GRANT_REQUIRED');
   const g=grant.payload;
   if(g.schema!=='rosevear.comms.ql550.queue-grant.v1'||!SC.every(k=>g[k]===scope[k])||!ROLES.includes(g.role)||!queueList(g.queueIds)||!hex(g.grantRef)||g.permission!=='READ_SUPPORT_QUEUE_ONLY'||!privacy(g)||!fresh(g,start))return deny('FRESH_QUEUE_GRANT_REQUIRED');
   const challenge=randomBytes(32).toString('hex');let timer;
-  const packet=await Promise.race([Promise.resolve().then(()=>readQueue({...scope,grant,challenge})),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('deadline')),5000)})]).finally(()=>clearTimeout(timer));
+  const packet=structuredClone(await Promise.race([Promise.resolve().then(()=>readQueue({...scope,grant:structuredClone(grant),challenge})),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('deadline')),5000)})]).finally(()=>clearTimeout(timer)));
   const end=now();
   if(!ms(end)||end<start||end-start>5000||!fresh(g,end)||!signed(packet,source,S))return deny('CURRENT_SIGNED_QUEUE_REQUIRED');
   const p=packet.payload;
@@ -61,4 +62,70 @@ export async function ql550ReadSupportQueue({scope,policy,grant,readQueue,now=()
   const counts={visible:cases.length,open:cases.filter(c=>c.state!=='CLOSED').length,overdue:cases.filter(c=>c.responseState==='OVERDUE').length,unassigned:cases.filter(c=>c.state!=='CLOSED'&&c.assignmentState==='UNASSIGNED').length,escalationReview:cases.filter(c=>c.escalationReview).length,respondedLate:cases.filter(c=>c.responseState==='RESPONDED_LATE').length,closedWithoutResponse:cases.filter(c=>c.responseState==='CLOSED_WITHOUT_RESPONSE_EVIDENCE').length};
   return {...flags,state:'ROLE_SCOPED_SUPPORT_QUEUE_REVIEW_ONLY',sourceApp:scope.sourceApp,tenantDigest:scope.tenantDigest,role:g.role,queueIds:[...g.queueIds],sourceRevision:p.sourceRevision,snapshotVersion:p.snapshotVersion,evidenceDigest:hash(canonicalize(packet)),evaluatedAtMs:end,expiresAtMs:Math.min(g.expiresAtMs,p.expiresAtMs),cases,counts};
  }catch{return deny('PRIVATE_QUEUE_READ_UNAVAILABLE')}
+}
+
+// QL575: a queue-read grant is never an assignment grant. The source owns
+// recipient eligibility, atomic case-version checks and the write transaction.
+const ACTION=['schema',...SC,'grantRef','queueId','caseRef','expectedVersion','fromDigest',
+ 'toDigest','action','issuedAtMs','expiresAtMs','customerDataIncluded','authorityTransfer'];
+
+export async function ql575Assignment({scope,policy,grant,action,readQueue,commitAssignment,now=Date.now}={}){
+ let invoked=false;
+ const uncertain=()=>({...deny('READ_BACK_BEFORE_RETRY'),reconcileBeforeRetry:true});
+ try{
+  ({scope,policy,grant,action}=structuredClone({scope,policy,grant,action}));
+  const args={scope,policy,grant,readQueue,now};
+  const before=await ql550ReadSupportQueue(args);
+  if(before.role!=='SUPERVISOR'||typeof commitAssignment!=='function')return deny('SUPERVISOR_REQUIRED');
+  const key=pin(policy.accessPublicKeyPem,policy.accessPin);
+  if(!signed(action,key,ACTION))return deny('SIGNED_ASSIGNMENT_REQUIRED');
+  const p=action.payload, start=now(),row=before.cases.find(c=>c.caseRef===p.caseRef);
+  if(!ms(start)||start<before.evaluatedAtMs||start>=before.expiresAtMs||
+    !row||row.state==='CLOSED'||!fresh(p,start)||!privacy(p)||
+    p.schema!=='rosevear.comms.ql575.assignment.v1'||!SC.every(k=>p[k]===scope[k])||
+    p.grantRef!==grant.payload.grantRef||p.queueId!==row.queueId||p.expectedVersion!==row.version||
+    p.fromDigest!==row.assigneeDigest||!hex(p.toDigest)||p.fromDigest===p.toDigest||
+    p.action!==(row.assigneeDigest===null?'ASSIGN':'HANDOVER'))return deny('STALE_OR_FOREIGN_ASSIGNMENT');
+  const deadline=Math.min(start+5000,p.expiresAtMs,before.expiresAtMs);
+  let timer;
+  invoked=true;
+  const receipt=await Promise.race([
+   Promise.resolve(commitAssignment({action:structuredClone(action),grant:structuredClone(grant),
+     expectedSnapshot:before.snapshotVersion,deadline})),
+   new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),deadline-start)})
+  ]).finally(()=>clearTimeout(timer));
+  if(!hex(receipt)||now()>=deadline)return uncertain();
+  let snapshot;
+  const after=await ql550ReadSupportQueue({...args,readQueue:async request=>{
+   snapshot=structuredClone(await readQueue(request));
+   return snapshot;
+  }});
+  const end=now();
+  if(after.role!=='SUPERVISOR'||!ms(end)||end<start||end>=deadline||end>=after.expiresAtMs||
+    after.snapshotVersion<=before.snapshotVersion)return uncertain();
+  const committed=snapshot.payload.cases.find(c=>c.caseRef===p.caseRef);
+  if(!committed||committed.queueId!==row.queueId||committed.version!==row.version+1||
+    committed.assigneeDigest!==p.toDigest||committed.assignmentEvidenceRef!==receipt||
+    committed.assignedAtMs<start||committed.responseDueAtMs!==row.responseDueAtMs)return uncertain();
+  return {...flags,state:'SOURCE_ASSIGNMENT_VERIFIED',action:p.action,receipt,
+   snapshotVersion:after.snapshotVersion,worklist:after};
+ }catch{return invoked?uncertain():deny('INVALID_ASSIGNMENT')}
+}
+
+// Audience-filtered, private worklist. All state and priority labels come
+// from QL550 allowlists. No names, contact details, or message bodies.
+export async function ql575Inbox(args){
+ const q=await ql550ReadSupportQueue(args);
+ if(q.state!=='ROLE_SCOPED_SUPPORT_QUEUE_REVIEW_ONLY')return {...q,html:''};
+ const rows=q.cases.map(c=>{
+  const delta=Math.ceil(Math.abs(c.responseDueAtMs-q.evaluatedAtMs)/1000);
+  const timing=c.responseState==='OVERDUE'?delta+' s overdue':
+   c.responseState==='AWAITING_RESPONSE'?
+   delta+' s remaining':c.responseState.replaceAll('_',' ');
+  return '<tr><th scope="row">'+c.queueId+' '+c.caseRef.slice(0,12)+'</th><td>'+c.priority+
+   '</td><td>'+c.assignmentState+'</td><td>'+timing+'</td></tr>';
+ });
+ return {...q,html:'<main><h1>Customer inbox</h1><table><caption>Response times at '+
+  new Date(q.evaluatedAtMs).toISOString()+'</caption><thead><tr><th>Case</th><th>Priority</th>'+
+  '<th>Assignment</th><th>Response</th></tr></thead><tbody>'+rows.join('')+'</tbody></table></main>'};
 }
