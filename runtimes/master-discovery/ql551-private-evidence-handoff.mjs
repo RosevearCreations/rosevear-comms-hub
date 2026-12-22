@@ -73,3 +73,82 @@ export async function ql551ReviewEvidence({scope,policy,grant,readReference,read
   return {...flags,state:'PRIVATE_EVIDENCE_REFERENCE_REVIEW_ONLY',reference:{sourceApp:scope.sourceApp,scopeClass:scope.scopeClass,tenantDigest:scope.tenantDigest,caseRef:scope.caseRef,fileRef:scope.fileRef,fileVersion:scope.fileVersion,contentDigest:scope.contentDigest,mime:last.p.mime,byteLength:last.p.byteLength,expiresAtMs},sourceEvidenceDigest:last.digest,scanEvidenceDigest:dig(scan),scannerAttestationVerified:true};
  }catch{return hold('PRIVATE_EVIDENCE_READ_UNAVAILABLE_OR_INVALID')}
 }
+
+import {DatabaseSync} from 'node:sqlite';
+import {lstatSync,realpathSync} from 'node:fs';
+import {isAbsolute} from 'node:path';
+
+// QL574. The private host supplies a pre-created owner-only ledger in a
+// protected directory. Never take paths, pins or adapters from the request.
+function ledger(file,fn){
+ const st=lstatSync(file);
+ if(!isAbsolute(file)||realpathSync(file)!==file||!st.isFile()||st.nlink!==1||
+    (process.platform!=='win32'&&(st.mode&0o077)))throw Error('Private ledger required');
+ const db=new DatabaseSync(file);
+ try{
+  db.exec(`PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=3000; PRAGMA synchronous=FULL;
+   CREATE TABLE IF NOT EXISTS evidence_blocks(item TEXT PRIMARY KEY,reason TEXT NOT NULL) STRICT;
+   CREATE TABLE IF NOT EXISTS evidence_links(token TEXT PRIMARY KEY,grant_key TEXT UNIQUE NOT NULL,
+    item TEXT NOT NULL,expires INTEGER NOT NULL,scan TEXT NOT NULL,used INTEGER NOT NULL) STRICT;`);
+  return fn(db);
+ }finally{db.close()}
+}
+
+export async function ql574PrivateAttachment({file,scope,policy,grant,permit,readReference,readScan,
+ readBytes,token=null,now=Date.now}={}){
+ try{
+  ({scope,policy,grant,permit}=structuredClone({scope,policy,grant,permit}));
+  const key=pin(policy.accessPublicKeyPem,policy.accessPin),start=now(),p=permit.payload;
+  if(!ms(start)||!scopeOK(scope)||!signed(permit,key,GRANT)||!scoped(p,scope)||!fresh(p,start)||
+     p.schema!=='rosevear.comms.ql574.retrieval.v1'||p.purpose!=='ONE_PRIVATE_RETRIEVAL'||
+     !privacy(p)||!hex(p.grantRef)||p.grantRef!==grant.payload.grantRef||
+     (token!==null&&!hex(token)))return hold('RETRIEVAL_PERMIT_REQUIRED');
+  const {operatorDigest,...resource}=scope;
+  const item=dig(resource), grantKey=dig({scope,ref:p.grantRef,access:policy.accessPin,
+    source:policy.sourcePin,scanner:policy.scannerPin});
+  const blocked=db=>db.prepare('SELECT reason FROM evidence_blocks WHERE item=?').get(item);
+  function quarantine(reason){
+   ledger(file,db=>db.prepare('INSERT OR IGNORE INTO evidence_blocks VALUES(?,?)').run(item,reason));
+   return {...hold(reason),quarantinePersisted:!!ledger(file,blocked)};
+  }
+  if(ledger(file,blocked))return {...hold('QUARANTINED'),quarantinePersisted:true};
+  const args={scope,policy,grant,readReference,readScan,now};
+  const check=async()=>{
+   const r=await ql551ReviewEvidence({...args,grant:structuredClone(grant)});
+   if(r.reason?.includes('QUARANTINE'))return quarantine(r.reason);
+   return r;
+  };
+  const r=await check();
+  if(!r.reference)return r;
+  const expiry=Math.min(p.expiresAtMs,r.reference.expiresAtMs);
+  const valid=at=>ms(at)&&at>=start&&at<expiry;
+  if(!valid(now()))return hold('EXPIRED');
+  if(token===null){
+   const secret=randomBytes(32).toString('hex');
+   ledger(file,db=>db.prepare('INSERT INTO evidence_links VALUES(?,?,?,?,?,0)')
+    .run(hash(secret),grantKey,item,expiry,r.scanEvidenceDigest));
+   const row=ledger(file,db=>db.prepare('SELECT scan FROM evidence_links WHERE token=?').get(hash(secret)));
+   if(row?.scan!==r.scanEvidenceDigest||!valid(now())||ledger(file,blocked))return hold('LINK_UNCONFIRMED');
+   return {...flags,state:'PRIVATE_LINK_READY',token:secret,expiresAtMs:expiry};
+  }
+  // Claim before I/O. A failed read consumes the token and cannot be retried.
+  const claimed=ledger(file,db=>db.prepare(`UPDATE evidence_links SET used=1
+   WHERE token=? AND grant_key=? AND item=? AND used=0 AND expires>?
+   AND NOT EXISTS(SELECT 1 FROM evidence_blocks WHERE item=?) RETURNING expires`)
+   .get(hash(token),grantKey,item,now(),item));
+  if(!claimed||!valid(now()))return hold('INVALID_OR_SPENT');
+  const raw=await bounded(readBytes,{...scope,permit:structuredClone(permit),limit:r.reference.byteLength});
+  if(!(raw instanceof Uint8Array)||raw.byteLength!==r.reference.byteLength)return hold('INVALID_LENGTH');
+  const bytes=Buffer.from(raw);
+  if(hash(bytes)!==scope.contentDigest)return quarantine('CONTENT_MISMATCH');
+  const final=await check();
+  if(!final.reference)return final;
+  const end=now();
+  if(!valid(end)||end>=claimed.expires||end>=final.reference.expiresAtMs||
+     final.reference.mime!==r.reference.mime||final.reference.byteLength!==bytes.length||
+     ledger(file,blocked))return hold('STALE_OR_BLOCKED');
+  return {...flags,state:'PRIVATE_BYTES_VERIFIED',bytesTransferred:true,bytes,
+   headers:{'Content-Type':'application/octet-stream','Content-Disposition':'attachment',
+    'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'}};
+ }catch{return hold('RETRIEVAL_UNAVAILABLE')}
+}
