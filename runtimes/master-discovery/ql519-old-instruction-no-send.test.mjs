@@ -1211,3 +1211,4 @@ test('QL564 rejects stale, conflicting, cross-scope and expired committed result
 import './ql569-business-pilot.test.mjs';
 import './ql572-preferences.test.mjs';
 import './ql573-localized-preview.test.mjs';
+import './ql574-retrieval.test.mjs';
