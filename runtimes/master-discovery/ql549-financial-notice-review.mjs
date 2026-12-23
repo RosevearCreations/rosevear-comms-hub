@@ -36,3 +36,51 @@ export async function ql549ReviewFinancialNotice(args){
  const result=await reviewSourceNotice(args,{app,schema:'rosevear.comms.ql549.financial-notice.v1',workKinds:work[app],validate:valid,classify});
  return {...result,durableDedupVerified:false,independentPaymentVerification:false};
 }
+
+// QL577. Keep individual billing lines inside the source boundary. The signed
+// projection lists opaque line references only, with explicit inclusion and
+// approval. Never silently edit a previously approved notice.
+function lineProjection(d){
+ if(!d||!Array.isArray(d.lines)||!d.lines.length||d.lines.length>250)return false;
+ const {lines,approvalDigest,approvedContentDigest,approvedVersion,...base}=d;
+ if(!valid(base)||!hexNotice(approvalDigest)||!hexNotice(approvedContentDigest)||
+    approvedVersion!==d.noticeFinancialVersion||new Set(lines.map(x=>x.lineRef)).size!==lines.length)return false;
+ return lines.every(x=>exactNotice(x,['lineRef','version','dispute','included'])&&hexNotice(x.lineRef)&&
+   x.version===approvedVersion&&typeof x.included==='boolean'&&['CLEAR','DISPUTED','UNKNOWN'].includes(x.dispute));
+}
+export async function ql577ReviewLines(input={}){
+ const denied={canSend:false,financialWrites:false,customerWrites:false,fieldCertified:false,state:'HOLD'};
+ try{
+  const {scope,policy,grant,request}=structuredClone({scope:input.scope,policy:input.policy,
+    grant:input.grant,request:input.request});
+  const app=scope.sourceApp;
+  if(!Object.hasOwn(work,app))return denied;
+  const {readCurrent,readNotice,now=Date.now}=input;
+  const safe=fn=>async x=>structuredClone(await fn(structuredClone(x)));
+  let summary;
+  const result=await reviewSourceNotice({scope,policy,grant,request,now,
+   readCurrent:safe(readCurrent),readNotice:safe(readNotice)},{
+   app,workKinds:work[app],schema:'rosevear.comms.ql577.financial-lines.v1',validate:lineProjection,
+   classify(d){
+    if(d.approvedContentDigest!==request.contentDigest||!d.sourceApproved||
+       d.currentFinancialVersion!==d.approvedVersion)return 'APPROVAL_STALE';
+    const included=d.lines.filter(x=>x.included);
+    const disputed=d.lines.filter(x=>x.dispute==='DISPUTED');
+    if(d.lines.some(x=>x.dispute==='UNKNOWN')||d.disputeState!==(disputed.length?'DISPUTED':'UNDISPUTED')||
+       d.lineScope!==(disputed.length?'APPROVED_UNDISPUTED_ONLY':'ALL_LINES_UNDISPUTED')||
+       included.some(x=>x.dispute!=='CLEAR')||(!disputed.length&&included.length!==d.lines.length))
+      return 'DISPUTED_FINANCIAL_NOTICE_HOLD';
+    if(d.kind==='DISPUTE_UPDATE'){
+     if(included.length||!disputed.length||d.noticeCustody!=='NOT_RECORDED'||d.financialState==='VOID'||
+        d.financialState==='UNKNOWN')return 'DISPUTED_FINANCIAL_NOTICE_HOLD';
+    }else if(!included.length||!['INVOICE_REMINDER','DEPOSIT_REMINDER'].includes(d.kind)||
+      !['DUE','PARTIALLY_PAID'].includes(d.financialState)||d.noticeCustody!=='NOT_RECORDED'||
+      d.eventState!=='NONE'||d.eventRef!==null)return 'REMINDER_SUPPRESSED';
+    summary={included:included.length,disputedExcluded:disputed.length,approvalDigest:d.approvalDigest,
+     financialVersion:d.approvedVersion};
+    return 'APPROVED_LINE_SCOPE_REVIEW_ONLY';
+   }
+  });
+  return {...denied,...result,...summary};
+ }catch{return denied}
+}
