@@ -1219,3 +1219,4 @@ import './ql578-cost-readback.test.mjs';
 import './ql579-recovery.test.mjs';
 import './ql580-restore.test.mjs';
 import './ql581-artifacts.test.mjs';
+import './ql582-readiness.test.mjs';
