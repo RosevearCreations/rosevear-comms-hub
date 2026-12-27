@@ -38,6 +38,11 @@ jobs:
       - name: QL564 private membership writer — isolated PostgreSQL commitment and denial checks
         working-directory: .
         run: cat database/tests/ql564-ci-fixture.sql database/proposals/ql564_source_staff_projection_storage.sql database/tests/ql564-projection-writer.sql | docker exec -i ${{ job.services.ql564db.id }} psql -U postgres -d ql564_ci -v ON_ERROR_STOP=1
+      - name: Verify private Sysop job aggregates against isolated PostgreSQL
+        working-directory: .
+        env:
+          QL967_TEST_CONTAINER: ${{ job.services.ql564db.id }}
+        run: node --test runtimes/hub-relay/sysop-telemetry423.test.mjs
       - name: Run unchanged fail-closed release gates (QL-336A)
         run: bash ../scripts/ql336a-required-gates.sh
       - name: Verify QL-482 private case-read and independent Yard Workers review
