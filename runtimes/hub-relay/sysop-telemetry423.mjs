@@ -1,3 +1,4 @@
+import {procedureReader} from './procedure-telemetry967.mjs';
 import {createPrivateKey,randomBytes,randomUUID,sign,timingSafeEqual} from 'node:crypto';
 import {createServer} from 'node:http';
 export const SYSOP_TELEMETRY_PATH='/internal/rosevear/sysop/telemetry/v1';
@@ -46,9 +47,10 @@ function serviceWindow(clock){
   }
  };
 }
-export function createSysopTelemetryHandler({env=process.env,now=()=>Date.now(),monotonic=()=>performance.now()}={}){
+export function createSysopTelemetryHandler({env=process.env,now=()=>Date.now(),monotonic=()=>performance.now(),procedures}={}){
  const window=serviceWindow(monotonic);
- return (req,res)=>{
+ const readJobs=procedures?procedureReader(procedures):null;
+ return async (req,res)=>{
   if(!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress))return json(res,403,{state:'DENY_NONPRIVATE_ORIGIN',connected:false,authorizesAction:false});
   if(req.url===SYSOP_TELEMETRY_PATH)window.observe(res);
   if(req.method!=='GET')return json(res,405,{state:'DENY_METHOD',connected:false,authorizesAction:false});
@@ -60,8 +62,11 @@ export function createSysopTelemetryHandler({env=process.env,now=()=>Date.now(),
   if(typeof challenge!=='string'||!/^[a-f0-9]{64}$/.test(challenge))return json(res,400,{state:'INVALID_CHALLENGE',connected:false,authorizesAction:false});
   const status=window.admit(challenge);
   if(status!==200)return json(res,status,{state:status===409?'CHALLENGE_ALREADY_USED':'CHALLENGE_CAPACITY',connected:false,authorizesAction:false});
-  try{const nowMs=now();const payload={schema:SYSOP_TELEMETRY_SCHEMA,protocolVersion:'1.2',appId:'rosevear-comms-hub',sourceCommit:commit,eventId:randomUUID().replaceAll('-',''),nonce:randomBytes(16).toString('hex'),challenge,issuedAtMs:nowMs,expiresAtMs:nowMs+60000,state:'UNKNOWN',metricsWindowSeconds:60,
-   metrics:{...window.metrics(),jobsCompleted:null,jobsFailed:null,queueDepth:null,activeSessions:null},
+  try{
+   const nowMs=now(),httpMetrics=window.metrics();
+   const jobs=readJobs?await readJobs(now,nowMs):null;
+   const payload={schema:SYSOP_TELEMETRY_SCHEMA,protocolVersion:'1.2',appId:'rosevear-comms-hub',sourceCommit:commit,eventId:randomUUID().replaceAll('-',''),nonce:randomBytes(16).toString('hex'),challenge,issuedAtMs:nowMs,expiresAtMs:nowMs+60000,state:'UNKNOWN',metricsWindowSeconds:60,
+   metrics:{...httpMetrics,jobsCompleted:jobs?.jobsCompleted??null,jobsFailed:jobs?.jobsFailed??null,queueDepth:jobs?.queueDepth??null,activeSessions:null},
    sysop:{eventKind:'HEARTBEAT',observedAtMs:nowMs,processUptimeSec:Math.floor(process.uptime()),restartCount:null,lastRestartAtMs:null,bootTimeMs:null,rebootIsIndependentlyWitnessed:false},
    dataClass:'NON_SENSITIVE_AGGREGATE',tenantId:null,authorizesAction:false};
    const key=createPrivateKey(pem);
