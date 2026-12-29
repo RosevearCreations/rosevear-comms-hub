@@ -4,7 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,it,expect,vi} from 'vitest';
 import {Ql192UnifiedInbox} from '../Ql192UnifiedInbox';
 import {operatorOrganizations} from '../ql191Organizations';
-import {ql503ReadOwnTenantHistory,ql503DescribeMessage,type Ql503DeliveryEvent}
+import {ql503ScheduleExpiry,ql503ReadOwnTenantHistory,ql503DescribeMessage,type Ql503DeliveryEvent}
  from '../ql503DeliveryRead';
 
 const hex=(x:string)=>x.repeat(64);
@@ -92,6 +92,39 @@ describe('QL503 authenticated persisted tenant read contract',()=>{
   expect(delivered.currentVersion).toBe(2);
   expect(delivered.humanAcknowledged).toBe(false);
   expect(delivered.canSend).toBe(false);
+ });
+ it('separates the referenced revision from the latest visible version and excludes foreign rows',()=>{
+  const reply=event('INBOUND_REPLY');
+  const rows=[saved,{...v2,source_app:'yw'},{...v2,tenant_digest:foreign}];
+  const evidence=[{...reply,tenant_digest:foreign},{...event('PROVIDER_DELIVERED'),source_app:'yw'}];
+  expect(ql503DescribeMessage(saved,rows,evidence)).toMatchObject({
+   currentVersion:1,replyNeedsReview:false,providerDeliveredClaim:false});
+  expect(ql503DescribeMessage(saved,rows,[reply])).toMatchObject({
+   currentVersion:1,replyNeedsReview:true,replyVersion:2,missingRevision:true});
+  expect(ql503DescribeMessage(saved,[saved,v2],[reply]).missingRevision).toBe(false);
+ });
+ it('discards records when the grant expires in flight',async()=>{
+  const deadline=Date.parse('2099-01-01T00:00:00Z');
+  const clock=vi.spyOn(Date,'now').mockReturnValueOnce(deadline-1).mockReturnValue(deadline);
+  const result=await ql503ReadOwnTenantHistory(client(),'icamp');
+  clock.mockRestore();
+  expect(result).toMatchObject({state:'TENANT_GRANT_MISSING',messages:[],events:[],tenantDigest:null});
+ });
+ it('expires without polling and cancels stale deadlines on renewal',()=>{
+  vi.useFakeTimers();
+  try{
+   const clear=vi.fn();
+   const cancel=ql503ScheduleExpiry(Date.now()+10,clear);
+   cancel();
+   ql503ScheduleExpiry(Date.now()+50,clear);
+   vi.advanceTimersByTime(49);
+   expect(clear).not.toHaveBeenCalled();
+   vi.advanceTimersByTime(1);
+   expect(clear).toHaveBeenCalledTimes(1);
+   ql503ScheduleExpiry(Date.now()+2147483648,clear);
+   vi.advanceTimersByTime(1);
+   expect(clear).toHaveBeenCalledTimes(1);
+  }finally{vi.useRealTimers()}
  });
  it('fails closed on database errors, never imports demo data after a failed read',async()=>{
   const broken=client({errorTable:'ql503_delivery_messages'});
