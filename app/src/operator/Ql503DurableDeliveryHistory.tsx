@@ -2,7 +2,7 @@ import {useEffect,useMemo,useState,lazy,Suspense} from 'react';
 import {getSupabaseClient} from '../supabase/client';
 import {getOwnerAuthClient} from '../supabase/ql367OwnerClient';
 import type {OrganizationId} from './ql191Organizations';
-import {ql503ReadOwnTenantHistory,ql503DescribeMessage,
+import {ql503ExpiredHistory,ql503ScheduleExpiry,ql503ReadOwnTenantHistory,ql503DescribeMessage,
  type Ql503ReadResult} from './ql503DeliveryRead';
 import {ql518BuildVersionTimeline} from './ql518VersionTimeline';
 import './ql503-delivery-history.css';
@@ -38,7 +38,12 @@ function ScopedHistory({organizationId}:{organizationId:OrganizationId}){
   const interval=window.setInterval(()=>{
    if(document.visibilityState==='visible')refresh();
   },45000);
-  const onVisible=()=>{if(document.visibilityState==='visible')refresh()};
+  const onVisible=()=>{
+   if(document.visibilityState==='visible'){
+    setView(v=>v?.state==='READY'&&(v.grantExpiresAt??0)<=Date.now()?null:v);
+    refresh();
+   }
+  };
   document.addEventListener('visibilitychange',onVisible);
   const subscription=client.auth?.onAuthStateChange?.(()=>{
    requestId++;
@@ -52,6 +57,12 @@ function ScopedHistory({organizationId}:{organizationId:OrganizationId}){
    subscription?.data.subscription.unsubscribe();
   };
  },[client,organizationId]);
+ useEffect(()=>{
+  if(view?.state!=='READY')return;
+  return ql503ScheduleExpiry(view.grantExpiresAt??0,()=>{
+   setView(previous=>previous===view?ql503ExpiredHistory(view.sourceApp):previous);
+  });
+ },[view]);
  const data=view;
  return <section className="ql503-history" aria-label="QL-503 authenticated delivery history"
   data-ql503-release="ql503-durable-tenant-scoped-read"
@@ -84,6 +95,8 @@ function ScopedHistory({organizationId}:{organizationId:OrganizationId}){
      {' '}· {data.messages.length} immutable message versions ·
      {' '}{data.events.length} evidence events.
     </p>
+    <p>Showing up to 25 message versions and matching records from the last 75 evidence events.
+     Missing receipts or newer instructions may be outside this window.</p>
     {data.messages.length===0?<p>No signed delivery metadata has been
       recorded for this approved tenant. This is not a provider outage claim.</p>:
      <ol aria-label="Authenticated message version and provider receipt history">
@@ -92,7 +105,7 @@ function ScopedHistory({organizationId}:{organizationId:OrganizationId}){
        const timeline=ql518BuildVersionTimeline(m,data.messages,data.events);
        return <li key={[m.thread_digest,m.message_key,m.message_version].join(':')}>
         <strong>{m.message_key} · v{m.message_version}</strong>
-        <span>{description.label}</span>
+        <span>{timeline.state==='READY'?description.label:'Evidence incomplete · staff review required'}</span>
         <small aria-label="QL-518 versioned communication stages" data-ql518-timeline={timeline.state}>
          {timeline.state==='READY'?timeline.entries.map(e=>e.label).join(' · '):
           'Unverified historical event sequence — staff review required'}
@@ -103,7 +116,9 @@ function ScopedHistory({organizationId}:{organizationId:OrganizationId}){
           {' '}· Content hash: <code>{m.content_digest.slice(0,16)}…</code></p>
         {description.replyNeedsReview&&<p className="ql503-needs-review" role="note">
           Reply to superseded v{m.message_version} needs staff review.
-          Current visible version: v{description.currentVersion}.
+          {description.missingRevision?
+           <>The reply references v{description.replyVersion}, outside this window. Latest instructions unverified.</>:
+           <>Current visible version: v{description.currentVersion}.</>}
           Use the owning application to verify current guest instructions.
           No automatic response.
         </p>}
