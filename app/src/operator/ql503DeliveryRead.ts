@@ -22,7 +22,7 @@ export type Ql503DeliveryEvent={
 };
 export type Ql503ReadResult={
  state:'CONFIG_DISABLED'|'AUTH_REQUIRED'|'TENANT_GRANT_MISSING'|'ERROR'|'READY';
- reason:string;sourceApp:OrganizationId;tenantDigest:string|null;
+ grantExpiresAt?:number;reason:string;sourceApp:OrganizationId;tenantDigest:string|null;
  accessRole:string|null;messages:readonly Ql503DeliveryMessage[];
  events:readonly Ql503DeliveryEvent[];allowedTenants:number;
  isLiveProviderConnected:false;customerAcknowledged:false;
@@ -74,7 +74,10 @@ export async function ql503ReadOwnTenantHistory(
     .eq('source_app',sourceApp).eq('tenant_digest',tenant)
     .order('occurred_at',{ascending:false}).limit(75)
   ]);
-  if(m.error||e.error)return blank(sourceApp,'ERROR','Authenticated, scoped receipt read failed.');
+  const grantExpiresAt=Date.parse(selected.expires_at);
+  if(!(grantExpiresAt>Date.now()))return blank(sourceApp,'TENANT_GRANT_MISSING',
+   'Tenant access expired during the read. Refreshing requires an active grant.');
+  if(m.error||e.error||!Array.isArray(m.data)||!Array.isArray(e.data))return blank(sourceApp,'ERROR','Authenticated, scoped receipt read failed.');
   const messages=(Array.isArray(m.data)?m.data:[]).filter((row:unknown)=>
    valid(row)&&row.source_app===sourceApp&&row.tenant_digest===tenant&&
    Number.isSafeInteger(row.message_version)&&Number(row.message_version)>0&&
@@ -86,23 +89,28 @@ export async function ql503ReadOwnTenantHistory(
    ['PROVIDER_ACCEPTED','PROVIDER_DELIVERED','INBOUND_REPLY'].includes(String(row.evidence_kind))) as Ql503DeliveryEvent[];
   return {state:'READY',reason:'Authenticated exact-tenant, read-only database response.',
    sourceApp,tenantDigest:tenant,accessRole:String(selected.access_role),
-   messages,events,allowedTenants:trusted.length,
+   messages,events,grantExpiresAt,allowedTenants:trusted.length,
    isLiveProviderConnected:false,customerAcknowledged:false,
    canSend:false,serverWrites:false};
  }catch{return blank(sourceApp,'ERROR','Authenticated history read unavailable; no fallback to public sample data.');}
 }
 export function ql503DescribeMessage(row:Ql503DeliveryMessage,
  all:readonly Ql503DeliveryMessage[],events:readonly Ql503DeliveryEvent[]){
- const relevant=events.filter(e=>e.thread_digest===row.thread_digest&&
+ const relevant=events.filter(e=>e.source_app===row.source_app&&e.tenant_digest===row.tenant_digest&&
+  e.thread_digest===row.thread_digest&&
   e.message_key===row.message_key&&e.message_version===row.message_version);
- const versions=all.filter(m=>m.thread_digest===row.thread_digest&&
+ const versions=all.filter(m=>m.source_app===row.source_app&&m.tenant_digest===row.tenant_digest&&
+  m.thread_digest===row.thread_digest&&
   m.message_key===row.message_key).map(m=>m.message_version);
  const latest=Math.max(row.message_version,...versions);
  const claimedDelivered=relevant.some(e=>e.evidence_kind==='PROVIDER_DELIVERED');
  const providerAccepted=relevant.some(e=>e.evidence_kind==='PROVIDER_ACCEPTED');
- const pendingReply=relevant.some(e=>e.evidence_kind==='INBOUND_REPLY'&&
-  (e.reply_current_version??0)>row.message_version);
- return {currentVersion:latest,
+ const replyVersion=Math.max(0,...relevant.map(e=>e.evidence_kind==='INBOUND_REPLY'&&
+  e.signed_by==='ORIGINAL_SOURCE'&&e.provider_receipt_id===null&&
+  Number.isSafeInteger(e.reply_current_version)?Number(e.reply_current_version):0));
+ const pendingReply=replyVersion>row.message_version;
+ const missingRevision=replyVersion>latest;
+ return {currentVersion:latest,replyVersion,missingRevision,
   superseded:row.message_version<latest,providerAccepted,
   providerDeliveredClaim:claimedDelivered,replyNeedsReview:pendingReply,
   label:pendingReply?'Old-version reply needs staff review':
@@ -111,4 +119,20 @@ export function ql503DescribeMessage(row:Ql503DeliveryMessage,
    providerAccepted?'Provider accepted; delivery unverified':
    'Saved source intent; no provider receipt',
   humanAcknowledged:false,canSend:false};
+}
+
+/** Expire displayed records independently of network or polling progress. */
+export function ql503ScheduleExpiry(deadline:number,expire:()=>void){
+ let timer:ReturnType<typeof setTimeout>|undefined;
+ const check=()=>{
+  const remaining=deadline-Date.now();
+  if(!(remaining>0)){expire();return}
+  timer=setTimeout(check,Math.min(remaining,2147483647));
+ };
+ check();
+ return ()=>clearTimeout(timer);
+}
+
+export function ql503ExpiredHistory(sourceApp:OrganizationId){
+ return blank(sourceApp,'TENANT_GRANT_MISSING','Tenant access expired. Waiting for an active grant.');
 }
