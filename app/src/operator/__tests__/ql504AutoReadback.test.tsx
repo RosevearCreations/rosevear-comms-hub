@@ -23,7 +23,8 @@ const mocks=vi.hoisted(()=>{
 });
 vi.mock('../../supabase/client',()=>({getSupabaseClient:()=>mocks.client}));
 vi.mock('../../supabase/ql367OwnerClient',()=>({getOwnerAuthClient:()=>null}));
-vi.mock('../ql503DeliveryRead',()=>({
+vi.mock('../ql503DeliveryRead',async()=>({
+ ...await vi.importActual<typeof import('../ql503DeliveryRead')>('../ql503DeliveryRead'),
  ql503ReadOwnTenantHistory:mocks.read,ql503DescribeMessage:vi.fn(()=>({label:'Saved source intent; no provider receipt',replyNeedsReview:false,providerAccepted:false,providerDeliveredClaim:false}))
 }));
 import {Ql503DurableDeliveryHistory} from '../Ql503DurableDeliveryHistory';
@@ -61,7 +62,7 @@ it('QL504 ordinary UI has no manual refresh button and does not claim delivery f
 
 const ready530=(app:Ql503ReadResult['sourceApp']='icamp',role='operator',tenant='a'):Ql503ReadResult=>{
  const h=(c:string)=>c.repeat(64);
- return {state:'READY',reason:'Mock scoped read',sourceApp:app,tenantDigest:h(tenant),accessRole:role,
+ return {state:'READY',grantExpiresAt:Date.now()+60000,reason:'Mock scoped read',sourceApp:app,tenantDigest:h(tenant),accessRole:role,
  messages:[{source_app:app,tenant_digest:h(tenant),thread_digest:h('b'),message_key:'test_'+app+'_arrival',message_version:1,content_digest:h('c'),source_packet_digest:h('d'),issued_at:'2026-12-01T12:00:00Z',recorded_at:'2026-12-01T12:00:01Z'}],events:[],allowedTenants:1,isLiveProviderConnected:false,customerAcknowledged:false,canSend:false,serverWrites:false};
 };
 const click530=async(label:string)=>{
@@ -99,4 +100,15 @@ it('QL530 auth change clears old evidence pending reauthorization',async()=>{
  expect(host.textContent).not.toContain('test_icamp_arrival');
  await act(async()=>finish({...ready530(),state:'AUTH_REQUIRED',messages:[],tenantDigest:null,accessRole:null}));
  expect(host.textContent).toContain('AUTH REQUIRED');expect(host.querySelector('[data-ql530-desk]')).toBeNull();
+});
+
+it('clears visible history at grant expiry before the next poll',async()=>{
+ vi.useFakeTimers();
+ mocks.read.mockResolvedValueOnce({...ready530(),grantExpiresAt:Date.now()+1000});
+ await act(async()=>root.render(<Ql503DurableDeliveryHistory organizationId="icamp"/>));
+ expect(host.textContent).toContain('test_icamp_arrival');
+ await act(async()=>{vi.advanceTimersByTime(1000)});
+ expect(host.textContent).not.toContain('test_icamp_arrival');
+ expect(host.textContent).toContain('Tenant access expired');
+ expect(mocks.read).toHaveBeenCalledTimes(1);
 });
