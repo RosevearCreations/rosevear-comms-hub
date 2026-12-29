@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify the public, disabled Comms Hub Worker matches the exact local JS/CSS build."""
 import hashlib
+import json
 import os
 import re
 import sys
@@ -27,7 +28,18 @@ def download(path):
         return response.read()
 
 
+def deployed_revision():
+    marker = json.loads(download('/build432-source-commit.json'))
+    sha = marker.get('commit') if isinstance(marker, dict) else None
+    if not isinstance(sha, str) or not re.fullmatch('[0-9a-f]{40}', sha) or sha == '0' * 40:
+        raise ValueError('Invalid deployed revision')
+    return sha
+
+
 def verify():
+    source = os.environ.get('GITHUB_SHA', '')
+    if not re.fullmatch('[0-9a-f]{40}', source) or source == '0' * 40:
+        sys.exit('UNVERIFIED: missing or invalid GITHUB_SHA')
     expected = assets((DIST / 'index.html').read_text(encoding='utf-8'))
     if (len(expected) != 2 or not any(s.endswith('.js') for s in expected)
             or not any(s.endswith('.css') for s in expected)):
@@ -38,17 +50,24 @@ def verify():
     for attempt in range(1, 16):
         try:
             remote_html = download('/').decode('utf-8')
-            if assets(remote_html) != expected:
+            observed = assets(remote_html)
+            revision = deployed_revision()
+            if revision != source:
+                raise ValueError(f'Worker revision {revision} differs from {source}, '
+                                 f'assets_match={observed == expected}')
+            if observed != expected:
                 raise ValueError('Worker HTML asset references do not match local build')
             for item in expected:
                 if hashlib.sha256(download(item)).hexdigest() != hashes[item]:
                     raise ValueError('SHA-256 mismatch for public asset: ' + item)
+            if deployed_revision() != source:
+                raise ValueError('Worker revision changed during verification')
             print('PUBLIC_WORKER_ASSET_PARITY=GREEN')
             print('SOURCE_SHA=' + os.environ.get('GITHUB_SHA', 'unknown'))
             print('WORKER_ORIGIN=' + ORIGIN)
             for item in expected:
                 print(item + ' SHA256=' + hashes[item])
-            print('NETWORK_SCOPE=PUBLIC_WORKER_STATIC_HTML_JS_CSS_ONLY')
+            print('NETWORK_SCOPE=PUBLIC_WORKER_STATIC_HTML_JS_CSS_REVISION_ONLY')
             print('PROVIDER_CONNECTIONS=0 SOURCE_WRITES=0 SECRET_READS=0 ACK_SENT=0')
             return
         except Exception as exc:
