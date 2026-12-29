@@ -49,13 +49,15 @@ export function ql568ReadCampPilot({root,scope,policy,grant,source,supervised=fa
    const r=db.prepare('SELECT * FROM outbox WHERE record_digest=?').get(d);
    if(!r)return null;
    if(r.event_ref!==g.eventRef||r.version!==v||r.state!=='HELD_NO_DISPATCH'||r.purpose!=='CONTROLLED_TEST'||!hex(r.content_digest)||!hex(r.idempotency_digest)||!['email','sms'].includes(r.channel)||dig({...scope,eventRef:r.event_ref,version:r.version,idempotencyDigest:r.idempotency_digest,contentDigest:r.content_digest,channel:r.channel,purpose:r.purpose})!==d)throw Error('VERSION_SCOPE');
+   if(!hex(r.source_evidence_digest)||!hex(r.grant_evidence_digest)||
+      !ms(r.queued_at_ms)||r.queued_at_ms>t)throw Error('OUTBOX_EVIDENCE');
    const a=db.prepare("SELECT * FROM ql562_receipts WHERE record_digest=? AND stage='ACCEPTED'").get(d),b=db.prepare("SELECT * FROM ql562_receipts WHERE record_digest=? AND stage='DELIVERED'").get(d);
-   for(const x of [a,b])if(x&&(x.recipient_digest!==g.recipientDigest||!hex(x.receipt_digest)||!hex(x.packet_digest)||!hex(x.event_digest)||!ms(x.observed_at_ms)||x.observed_at_ms>t))throw Error('RECEIPT_SCOPE');
+   for(const x of [a,b])if(x&&(x.recipient_digest!==g.recipientDigest||!hex(x.receipt_digest)||!hex(x.packet_digest)||!hex(x.event_digest)||!ms(x.observed_at_ms)||x.observed_at_ms<r.queued_at_ms||x.observed_at_ms>t))throw Error('RECEIPT_SCOPE');
    if(a&&a.preceding_digest!==null||b&&(!a||b.preceding_digest!==a.receipt_digest||b.receipt_digest===a.receipt_digest||b.observed_at_ms<a.observed_at_ms))throw Error('RECEIPT_ORDER');
    return {r,a,b};
   };
   const v1=readVersion(g.originalRecordDigest,1),v2=readVersion(g.updatedRecordDigest,2);
-  if(v1&&v2&&(v1.r.content_digest===v2.r.content_digest||v1.r.channel!==v2.r.channel))throw Error('REVISION_CONFLICT');
+  if(v1&&v2&&(v2.r.queued_at_ms<v1.r.queued_at_ms||v1.r.content_digest===v2.r.content_digest||v1.r.channel!==v2.r.channel))throw Error('REVISION_CONFLICT');
   if(db.prepare('SELECT 1 FROM outbox WHERE event_ref=? AND version>2').get(g.eventRef))throw Error('SUPERSEDED_PILOT');
   const reply=db.prepare('SELECT * FROM ql563_replies WHERE reply_event_digest=?').get(g.replyEventDigest);
   if(reply&&(!v1?.a||reply.record_digest!==g.originalRecordDigest||reply.recipient_digest!==g.recipientDigest||reply.thread_digest!==g.threadDigest||reply.reply_version!==1||reply.current_version!==2||reply.accepted_receipt_digest!==v1.a.receipt_digest||!hex(reply.reply_digest)||!hex(reply.packet_digest)||!ms(reply.received_at_ms)||reply.received_at_ms<v1.a.observed_at_ms||reply.received_at_ms>t))throw Error('REPLY_SCOPE');
