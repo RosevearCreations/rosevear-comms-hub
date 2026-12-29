@@ -1146,6 +1146,25 @@ test('QL568 reads committed Camp Rosevear v1/v2, older reply and staff handover 
  for(const [patch,reason] of [[{consent:'OPTED_OUT'},'CONSENT_NOT_CURRENT'],[{transport:'OUTAGE'},'PROVIDER_RECHECK_REQUIRED'],[{bookingState:'CANCELLED'},'STAY_CANCELLED']])assert.equal(ql568ReadCampPilot({...f.args,source:f.source(f.args.grant,patch)}).dispatchVeto,reason);
  }finally{fs.rmSync(root,{recursive:true,force:true})}
 });
+test('QL568 rejects damaged source and grant evidence and impossible queue times',async()=>{
+ const fs=await import('node:fs'),os=await import('node:os'),path=await import('node:path');
+ const {DatabaseSync}=await import('node:sqlite');
+ for(const mutation of ["source_evidence_digest='bad'","grant_evidence_digest='bad'",
+  'queued_at_ms='+(now538+1),'queued_at_ms='+(now538-1)]){
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ql568-')));
+  try{
+   const f=fixture568(root);f.fill();
+   assert.equal(ql568ReadCampPilot(f.args).allArrivalEvidenceRecorded,true);
+   const db=new DatabaseSync(path.join(root,'ql561-outbox.sqlite'));
+   try{db.exec('UPDATE outbox SET '+mutation+' WHERE version=2')}finally{db.close()}
+   const denied=ql568ReadCampPilot(f.args);
+   assert.equal(denied.state,'HOLD',mutation);
+   assert.deepEqual(denied.steps,[]);
+   assert.equal(denied.canSend,false);
+  }finally{fs.rmSync(root,{recursive:true,force:true})}
+ }
+});
+
 test('QL568 rejects wrong tenant, forged mapping, mismatched stay, duplicate fault and delivery identity, expired scope',async()=>{
  const fs=await import('node:fs'),os=await import('node:os'),p=await import('node:path');
  const root=fs.realpathSync(fs.mkdtempSync(p.join(os.tmpdir(),'ql568-')));
