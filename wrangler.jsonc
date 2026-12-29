@@ -1,3 +1,4 @@
+// Rebuild public Worker for #1038 history release d6dc52e after asset mismatch.
 // AIDP Build 432 canonical-envelope syntax-fix Workers redeploy trigger; no configuration behavior change.
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
