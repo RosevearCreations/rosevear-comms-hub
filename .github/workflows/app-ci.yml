@@ -593,3 +593,56 @@ jobs:
           npm run build
       - name: Verify public Worker serves exact built assets
         run: python3 scripts/ql328-public-asset-parity.py
+
+  worker-package:
+    name: Worker package dry run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      VITE_ENABLE_SUPABASE_CLIENT: 'false'
+      VITE_ENABLE_HOSTED_DATABASE: 'false'
+      VITE_PHONE_SMS_PROVIDER_ENABLED: 'false'
+      VITE_PHONE_SMS_LIVE_PILOT_ENABLED: 'false'
+      VITE_PHONE_SMS_CALLBACKS_ENABLED: 'false'
+      VITE_PHONE_SMS_PERSISTENCE_ENABLED: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Exercise Workers root postinstall and verify source marker
+        run: |
+          npm install --no-audit --no-fund
+          node -e "require('node:assert/strict').equal(require('./app/dist/build432-source-commit.json').commit, process.env.GITHUB_SHA)"
+      - name: Bundle Worker and bindings without publishing
+        run: npm run deploy -- --dry-run --outdir "$RUNNER_TEMP/worker-package"
+
+  worker-check-evidence:
+    name: Cloudflare check evidence
+    if: ${{ always() && !cancelled() && ((github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && needs.public-worker-asset-parity.result == 'failure')) }}
+    needs: public-worker-asset-parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      checks: read
+    steps:
+      # No checkout or execution of repository code in this read-only job.
+      - name: Identify external build status on production commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          echo "Inspecting production commit $REVISION"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$REVISION/check-runs?per_page=100" \
+            | jq -sr '
+                [.[].check_runs[] | select((.app.slug // "" | test("cloudflare"; "i")) or
+                  (.details_url // "" | startswith("https://dash.cloudflare.com/"))) |
+                  {id, status, conclusion,
+                   build: ((.details_url // "") | if test("^https://dash[.]cloudflare[.]com/[a-f0-9]+/workers/services/view/rosevear-comms-hub/production/builds/[a-f0-9-]+$") then . else null end)}]
+                | if length == 0 then "NO_CLOUDFLARE_CHECK_REPORTED" else .[] end'
