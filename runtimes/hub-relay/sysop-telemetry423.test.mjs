@@ -67,6 +67,7 @@ function procedureFixture(t){
  db.exec(`ATTACH ':memory:' AS public;
  CREATE TABLE public.master_procedure_schedules(shell_id,verified_workload_id,enabled);
  CREATE TABLE public.master_workload_identities(workload_id,state,attestation_sha256,independently_verified_at,expires_at);
+ CREATE TABLE public.master_procedure_breakers(shell_id PRIMARY KEY,state,opened_at);
  CREATE TABLE public.master_procedure_jobs(shell_id,state,updated_at);`);
  const workload={id,state:'VERIFIED',subjectAttested:true,attestationSha256:'a'.repeat(64),expiresAtMs:end+10000};
  db.prepare('INSERT INTO public.master_workload_identities VALUES(?,?,?,?,?)')
@@ -126,11 +127,13 @@ if(process.env.QL967_TEST_CONTAINER)test('967 PostgreSQL 17 validates the produc
  CREATE TABLE public.master_workload_identities(workload_id uuid,state text,attestation_sha256 char(64),
    independently_verified_at timestamptz,expires_at timestamptz);
  CREATE TABLE public.master_procedure_schedules(shell_id text,verified_workload_id uuid,enabled boolean);
+ CREATE TABLE public.master_procedure_breakers(shell_id text PRIMARY KEY,state text,opened_at timestamptz);
  CREATE TABLE public.master_procedure_jobs(shell_id text,state text,updated_at timestamptz);
  INSERT INTO public.master_workload_identities VALUES ('${id}','VERIFIED',repeat('a',64),'${iso(-5000)}','${iso(2000)}');
  INSERT INTO public.master_procedure_schedules VALUES ('yw','${id}',true),('icamp','${id}',true);
  INSERT INTO public.master_procedure_jobs VALUES ('yw','COMPLETED','${iso(-1)}'),('icamp','RETRY',now()),
    ('icamp','DEAD_LETTER','${iso(-60000)}'),('devilndove','QUEUED',now());
+ INSERT INTO public.master_procedure_breakers VALUES ('yw','OPEN','${iso(-1)}'),('icamp','OPEN','${iso(-60000)}');
  PREPARE aggregate_jobs AS ${sql};
  EXECUTE aggregate_jobs('${iso(-60000)}','${iso(0)}','${id}',repeat('a',64),'${iso(1500)}','yw','icamp');
  UPDATE public.master_workload_identities SET state='REVOKED';
@@ -138,5 +141,36 @@ if(process.env.QL967_TEST_CONTAINER)test('967 PostgreSQL 17 validates the produc
  ROLLBACK;`;
  const actual=execFileSync('docker',['exec','-i',process.env.QL967_TEST_CONTAINER,'psql','-XqAt','-U','postgres',
    '-d','ql564_ci','-v','ON_ERROR_STOP=1'],{input,encoding:'utf8',timeout:15000});
- assert.deepEqual(actual.trim().split(/\r?\n/),['2|1|0|1','0|0|0|0']);
+ assert.deepEqual(actual.trim().split(/\r?\n/),['2|1|0|1|1','0|0|0|0|0']);
+});
+
+test('967 only a recent open breaker in a verified scope signs an incident',async t=>{
+ const {db,options}=procedureFixture(t);
+ const put=db.prepare('INSERT OR REPLACE INTO public.master_procedure_breakers VALUES(?,?,?)');
+ const f=measured(options);
+ let i=0;
+ async function expectKind(kind){
+  const result=await f.request((++i).toString(16).padStart(64,'0'),0);
+  const {payload,signature}=result;
+  assert.equal(payload.sysop.eventKind,kind);
+  assert.equal(payload.sysop.rebootIsIndependentlyWitnessed,false);
+  assert.equal(payload.authorizesAction,false);
+  assert.ok(verify(null,Buffer.from(canonical(payload)),f.publicKey,Buffer.from(signature,'hex')));
+  assert.doesNotMatch(JSON.stringify(result),/icamp|devilndove|incidentObserved|opened_at/);
+  return payload.metrics;
+ }
+ put.run('devilndove','OPEN',iso(-1));
+ put.run('yw','OPEN',iso(-60000));
+ put.run('icamp','OPEN',iso(1));
+ await expectKind('HEARTBEAT');
+ put.run('icamp','OPEN',iso(0));
+ const job=db.prepare('INSERT INTO public.master_procedure_jobs VALUES(?,?,?)');
+ for(let j=0;j<3;j++)job.run('icamp','RETRY',iso(-1));
+ assert.equal((await expectKind('INCIDENT_OBSERVED')).queueDepth,3);
+ put.run('icamp','HALF_OPEN',iso(-100));
+ await expectKind('HEARTBEAT');
+ put.run('icamp','OPEN',iso(-59999));
+ await expectKind('INCIDENT_OBSERVED');
+ db.exec("UPDATE public.master_workload_identities SET state='REVOKED'");
+ assert.equal((await expectKind('HEARTBEAT')).queueDepth,null);
 });

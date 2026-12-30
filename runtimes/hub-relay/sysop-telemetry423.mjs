@@ -67,7 +67,8 @@ export function createSysopTelemetryHandler({env=process.env,now=()=>Date.now(),
    const jobs=readJobs?await readJobs(now,nowMs):null;
    const payload={schema:SYSOP_TELEMETRY_SCHEMA,protocolVersion:'1.2',appId:'rosevear-comms-hub',sourceCommit:commit,eventId:randomUUID().replaceAll('-',''),nonce:randomBytes(16).toString('hex'),challenge,issuedAtMs:nowMs,expiresAtMs:nowMs+60000,state:'UNKNOWN',metricsWindowSeconds:60,
    metrics:{...httpMetrics,jobsCompleted:jobs?.jobsCompleted??null,jobsFailed:jobs?.jobsFailed??null,queueDepth:jobs?.queueDepth??null,activeSessions:null},
-   sysop:{eventKind:'HEARTBEAT',observedAtMs:nowMs,processUptimeSec:Math.floor(process.uptime()),restartCount:null,lastRestartAtMs:null,bootTimeMs:null,rebootIsIndependentlyWitnessed:false},
+   // A newly opened procedure breaker is a local incident observation only.
+   sysop:{eventKind:jobs?.incidentObserved===true?'INCIDENT_OBSERVED':'HEARTBEAT',observedAtMs:nowMs,processUptimeSec:Math.floor(process.uptime()),restartCount:null,lastRestartAtMs:null,bootTimeMs:null,rebootIsIndependentlyWitnessed:false},
    dataClass:'NON_SENSITIVE_AGGREGATE',tenantId:null,authorizesAction:false};
    const key=createPrivateKey(pem);
    if(key.asymmetricKeyType!=='ed25519')throw Error('ED25519_REQUIRED');

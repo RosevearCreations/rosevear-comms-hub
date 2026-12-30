@@ -24,9 +24,11 @@ export function procedureReader({transaction,workload,shells}={}){
  const sql=`SELECT count(DISTINCT s.shell_id) AS coverage,
    count(*) FILTER (WHERE j.state='COMPLETED' AND j.updated_at>$1 AND j.updated_at<=$2) AS completed,
    count(*) FILTER (WHERE j.state='DEAD_LETTER' AND j.updated_at>$1 AND j.updated_at<=$2) AS failed,
-   count(*) FILTER (WHERE j.state IN ('QUEUED','RETRY')) AS depth
+   count(*) FILTER (WHERE j.state IN ('QUEUED','RETRY')) AS depth,
+   count(DISTINCT b.shell_id) FILTER (WHERE b.state='OPEN' AND b.opened_at>$1 AND b.opened_at<=$2) AS incidents
  FROM public.master_procedure_schedules s
  JOIN public.master_workload_identities w ON w.workload_id=s.verified_workload_id
+ LEFT JOIN public.master_procedure_breakers b ON b.shell_id=s.shell_id
  LEFT JOIN public.master_procedure_jobs j ON j.shell_id=s.shell_id
  WHERE s.enabled AND w.state='VERIFIED' AND w.workload_id=$3 AND w.attestation_sha256=$4
    AND w.independently_verified_at<=$2 AND w.expires_at>$5
@@ -44,8 +46,10 @@ export function procedureReader({transaction,workload,shells}={}){
    const read=Promise.resolve().then(()=>transaction(async tx=>{
     const {rows}=await tx.query(sql,params);
     if(rows.length!==1||count(rows[0].coverage)!==scope.length)return unavailable;
-    const {completed,failed,depth}=rows[0];
-    return {jobsCompleted:count(completed),jobsFailed:count(failed),queueDepth:count(depth)};
+    const {completed,failed,depth,incidents}=rows[0];
+    const opened=count(incidents);
+    if(opened>scope.length)return unavailable;
+    return {jobsCompleted:count(completed),jobsFailed:count(failed),queueDepth:count(depth),incidentObserved:opened>0};
    })).finally(()=>{busy=false});
    const result=await Promise.race([read,new Promise(resolve=>{
     timer=setTimeout(()=>resolve(unavailable),1500);
