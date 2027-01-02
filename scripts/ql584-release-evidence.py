@@ -7,7 +7,7 @@ import re
 import urllib.request
 from pathlib import Path
 
-INPUTS = ("package.json", "app/package.json", "app/package-lock.json",
+INPUTS = ("package.json", "package-lock.json", "app/package.json", "app/package-lock.json",
           "app/vite.config.ts", "wrangler.jsonc", "worker/build432-sysop-telemetry.js")
 SHA = re.compile(r"[0-9a-f]{40}")
 ASSET = re.compile(r"/assets/index-[A-Za-z0-9_-]+\.(?:js|css)")
@@ -43,9 +43,7 @@ def manifest(root, expected, rollback):
     if len(refs) != 2 or {Path(p).suffix for p in refs} != {".js", ".css"}:
         raise ValueError("expected exactly one JS and one CSS entry asset")
     files = ["index.html", "build432-source-commit.json", *[p[1:] for p in refs]]
-    # Root lockfile is optional in the existing application. Its absence is explicit.
     inputs = {name: digest(root, name) for name in INPUTS}
-    inputs["package-lock.json"] = digest(root, "package-lock.json") if (root / "package-lock.json").exists() else None
     return {"schema": "comms.release-evidence.v1", "source": expected,
             "rollback_candidate": rollback, "origin": ORIGIN,
             "inputs": inputs, "assets": {p: digest(dist, p) for p in files},
@@ -112,4 +110,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
