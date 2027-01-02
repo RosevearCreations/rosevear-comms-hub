@@ -4,10 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "postinstall": "npm --prefix app install && npm --prefix app run build",
-    "build": "npm --prefix app install && npm --prefix app run build",
+    "postinstall": "npm --prefix app ci && npm --prefix app run build",
+    "build": "npm --prefix app ci && npm --prefix app run build",
     "deploy": "wrangler deploy",
     "cloudflare:deploy": "npm run build && wrangler deploy",
+    "verify:ql584": "python -m unittest discover -s scripts/__tests__ -p test_ql584_release_evidence.py",
     "integration:ql247-census": "node scripts/ql247-retrieve-six-app-census.mjs",
     "verify:ql247": "node scripts/__tests__/ql247-six-app-github-census.test.mjs",
     "verify:ql248": "node scripts/__tests__/ql248-proof-commit-reconciliation.test.mjs",
@@ -70,6 +71,6 @@
     "verify:ql295": "npm run verify:ql294 && npm --prefix app run test -- src/operator/__tests__/ql295ContactReview.test.tsx src/operator/__tests__/ql193Customer360.test.tsx src/operator/__tests__/ql194FollowUpQueue.test.tsx src/operator/__tests__/ql293ConversationRecovery.test.tsx"
   },
   "devDependencies": {
-    "wrangler": "^4.40.0"
+    "wrangler": "4.177.0"
   }
 }
