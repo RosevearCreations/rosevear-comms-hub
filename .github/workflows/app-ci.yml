@@ -623,6 +623,13 @@ jobs:
         run: python3 -m unittest discover -s scripts/__tests__ -p test_ql584_release_evidence.py
       - name: Bundle Worker and bindings without publishing
         run: npm run deploy -- --dry-run --outdir "$RUNNER_TEMP/worker-package"
+      - name: Preserve resolved root dependency lock for review
+        uses: actions/upload-artifact@v4
+        with:
+          name: ql584-root-package-lock
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 7
 
   worker-check-evidence:
     name: Cloudflare check evidence
