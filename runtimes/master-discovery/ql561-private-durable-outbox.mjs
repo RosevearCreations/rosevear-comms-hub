@@ -104,11 +104,15 @@ export function openQl561PrivateOutbox({root,scope,policy,supervised=false,now=(
  }
  function recover({grant}={}){
   try{
-   if(!grantValid(grant,now()))return hold('SIGNED_SCOPED_RECOVERY_REQUIRED');
+   const started=now();
+   if(!grantValid(grant,started))return hold('SIGNED_SCOPED_RECOVERY_REQUIRED');
    const all=readCommitted(reader=>{const integrity=reader.prepare('PRAGMA quick_check').all();if(integrity.length!==1||Object.values(integrity[0])[0]!=='ok')throw Error('INTEGRITY');return rows(reader)});
+   const finished=now();
+   if(!ms(finished)||finished<started||!grantValid(grant,finished))return hold('RECOVERY_AUTHORIZATION_EXPIRED_OR_CLOCK_CHANGED');
    if(all.length>policy.capacity)return hold('OUTBOX_CAPACITY_OR_POLICY_MISMATCH');
    return {...flags,state:'DURABLE_HELD_OUTBOX_RECOVERED',committedReadback:true,queuedCount:all.length,records:all.map(r=>({eventRef:r.event_ref,version:r.version,recordDigest:r.record_digest,state:r.state}))};
   }catch{return hold('OUTBOX_RECOVERY_DENIED')}
  }
  return Object.freeze({enqueue,recover,close(){if(!closed){closed=true;db.close()}}});
 }
+
