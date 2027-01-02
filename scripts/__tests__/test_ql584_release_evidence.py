@@ -73,5 +73,59 @@ class ReleaseEvidence(unittest.TestCase):
             self.capture()
 
 
+    def fetch_fixture(self, name, limit):
+        return (self.root / "app/dist" / name).read_bytes()
+
+    def test_public_bytes_match_never_certifies_production(self):
+        result = release.compare_public(self.root, self.capture(), self.fetch_fixture)
+        self.assertEqual(result["state"], "PUBLIC_BYTES_MATCH")
+        self.assertFalse(result["production_verified"])
+        self.assertFalse(result["rollback_verified"])
+
+    def test_stale_public_marker_denied(self):
+        def fetch(name, limit):
+            if name == "build432-source-commit.json":
+                return ('{"commit":"' + self.rollback + '"}').encode()
+            return self.fetch_fixture(name, limit)
+        with self.assertRaisesRegex(ValueError, "public release mismatch"):
+            release.compare_public(self.root, self.capture(), fetch)
+
+    def test_revision_changes_during_observation(self):
+        counts = []
+        def fetch(name, limit):
+            if name == "build432-source-commit.json":
+                counts.append(name)
+                if len(counts) == 2:
+                    return b"stale"
+            return self.fetch_fixture(name, limit)
+        with self.assertRaisesRegex(ValueError, "public release mismatch"):
+            release.compare_public(self.root, self.capture(), fetch)
+
+    def test_forged_local_claim_denied(self):
+        capture = self.capture()
+        capture["production_verified"] = True
+        with self.assertRaisesRegex(ValueError, "local release changed"):
+            release.compare_public(self.root, capture, self.fetch_fixture)
+
+    def test_public_asset_tamper_denied(self):
+        def fetch(name, limit):
+            return b"xx" if name.endswith(".js") else self.fetch_fixture(name, limit)
+        with self.assertRaisesRegex(ValueError, "public release mismatch"):
+            release.compare_public(self.root, self.capture(), fetch)
+
+    def test_unexpected_url_denied_before_network(self):
+        for path in ["https://untrusted.invalid", "../index.html", "assets/index-abc.js?x=1"]:
+            with self.assertRaisesRegex(ValueError, "unexpected public path"):
+                release.fetch_public(path, 100)
+
+    def test_local_release_changes_during_observation(self):
+        def fetch(name, limit):
+            self.write("app/package-lock.json", "changed")
+            return self.fetch_fixture(name, limit)
+        with self.assertRaisesRegex(ValueError, "local release changed during"):
+            release.compare_public(self.root, self.capture(), fetch)
+
+
 if __name__ == "__main__":
     unittest.main()
+
