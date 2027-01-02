@@ -617,19 +617,13 @@ jobs:
           node-version: 22
       - name: Exercise Workers root postinstall and verify source marker
         run: |
-          npm install --no-audit --no-fund
+          npm ci --no-audit --no-fund
           node -e "require('node:assert/strict').equal(require('./app/dist/build432-source-commit.json').commit, process.env.GITHUB_SHA)"
+          git diff --exit-code -- package-lock.json app/package-lock.json
       - name: QL-584 offline release evidence and negative cases
         run: python3 -m unittest discover -s scripts/__tests__ -p test_ql584_release_evidence.py
       - name: Bundle Worker and bindings without publishing
         run: npm run deploy -- --dry-run --outdir "$RUNNER_TEMP/worker-package"
-      - name: Preserve resolved root dependency lock for review
-        uses: actions/upload-artifact@v4
-        with:
-          name: ql584-root-package-lock
-          path: package-lock.json
-          if-no-files-found: error
-          retention-days: 7
 
   worker-check-evidence:
     name: Cloudflare check evidence
