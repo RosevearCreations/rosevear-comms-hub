@@ -75,3 +75,19 @@ test('QL589 altered restored metadata fails closed, source snapshot remains unch
  const db=new DatabaseSync(join(restored,file));try{db.exec("UPDATE outbox SET content_digest = '"+'e'.repeat(64)+"'")}finally{db.close()}
  const r=restart(restored,f);assert.equal(r.state,'HOLD');noSend(r);assert.equal(digest(readFileSync(join(live,file))),orig);
 });
+
+test('QL589 denies recovery if authorization expires or the clock reverses during committed readback',t=>{
+ const f=fixture('icamp'),{live}=roots(t),q=openQl561PrivateOutbox(config(live,f));
+ try{assert.equal(q.enqueue({grant:f.grant,intent:f.intent(1)}).state,'DURABLE_HELD_OUTBOX_COMMITTED')}finally{q.close()}
+ for(const finished of [timestamp+10000,timestamp-1]){
+  let calls=0;
+  const q2=openQl561PrivateOutbox({...config(live,f),now:()=>calls++===0?timestamp:finished});
+  try{
+   const r=q2.recover({grant:f.grant});
+   assert.equal(r.state,'HOLD');
+   assert.equal(r.reason,'RECOVERY_AUTHORIZATION_EXPIRED_OR_CLOCK_CHANGED');
+   assert.equal(r.records,undefined);
+   noSend(r);
+  }finally{q2.close()}
+ }
+});
