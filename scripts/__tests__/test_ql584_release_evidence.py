@@ -33,7 +33,7 @@ class ReleaseEvidence(unittest.TestCase):
         a = self.capture()
         self.assertEqual(a, self.capture())
         self.assertFalse(a["production_verified"])
-        self.assertIsNone(a["inputs"]["package-lock.json"])
+        self.assertEqual(len(a["inputs"]["package-lock.json"]), 64)
 
     def test_changed_bytes_change_hash(self):
         a = self.capture()
@@ -52,6 +52,11 @@ class ReleaseEvidence(unittest.TestCase):
 
     def test_missing_lock(self):
         (self.root / "app/package-lock.json").unlink()
+        with self.assertRaises(ValueError):
+            self.capture()
+
+    def test_missing_root_lock(self):
+        (self.root / "package-lock.json").unlink()
         with self.assertRaises(ValueError):
             self.capture()
 
@@ -128,4 +133,5 @@ class ReleaseEvidence(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
 
